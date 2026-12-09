@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.26
+// @version      15.27
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -467,7 +467,7 @@
   // A crop keeping at least this share of the picture counts as minor (COM:OVERWRITE): it goes over the upload as a new
   // version. A larger crop is uploaded as a new file, "… (cropped).ext", as CropTool does, with {{Extracted from}} on it
   // and {{Image extracted}} on the original, and the article uses the cropped file.
-  const MINOR_CROP = 0.8;
+  const MINOR_CROP = 0.5;
   // Lossless JPEG cropping: libjpeg-turbo's transform (jpegtran -crop) compiled to WebAssembly, from the npm package
   // @smremde/jpegcropscale 1.1.0 (jsDelivr, about 1 MB, cached and checked against its SHA-256), run in a worker. The
   // compressed blocks are cut, not decoded and re-encoded, and the camera data is kept. The top-left corner moves up

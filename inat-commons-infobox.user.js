@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.28
+// @version      15.29
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -342,11 +342,8 @@
   }
   // ----- tone correction (T on a queue card) -----
   // ImageMagick (magick-wasm 0.0.46, the 32-bit build, from jsDelivr; about 16 MB the first time, then cached and
-  // checked against its SHA-256), run in a worker so the page stays responsive. Each colour channel is stretched on
-  // its own, as `-channel R,G,B -contrast-stretch 0.5%x0.5%` per channel: the darkest and brightest 0.5% of each
-  // channel become black and white. A colour cast (all yellow, all blue underwater) is a channel that never reaches
-  // full range; stretching it separately removes the cast. The file keeps its format and metadata; JPEGs are saved
-  // at quality 95. Animated and still GIFs are left alone.
+  // checked against its SHA-256), run in a worker so the page stays responsive. Tone correction is set by the card's
+  // sliders (see magickWorkerMain). The file keeps its format and metadata; a JPEG is saved again at its own quality.
   const MAGICK = {
     base: 'https://cdn.jsdelivr.net/npm/@imagemagick/magick-wasm@0.0.46/dist/', cache: 'inat-infobox-magick-0.0.46',
     js: ['index.umd.cjs', 'pGgObk7sExPbL2T+vraB2epqVP/jr0pgTckKX15j0VM='],
@@ -382,7 +379,7 @@
           return;
         }
         M.ImageMagick.read(new Uint8Array(data.img), img => {
-          const fmt = img.format;
+          const fmt = img.format, q0 = img.quality;   // ImageMagick's estimate of the JPEG's quality, from its tables
           if (data.tone) img.clone(orig => {
             const w = img.width, h = img.height, n = img.channelCount, px = img.getPixels(p => p.getArea(0, 0, w, h));
             const color = n >= 3, alpha = n === 4 || n === 2;
@@ -403,7 +400,8 @@
             if (P.strength < 100) img.composite(orig, M.CompositeOperator.Blend, String(100 - P.strength));
           });
           if (crop) { img.crop(box(img.width, img.height)); img.resetPage(); }
-          if (/^JPE?G$/i.test(String(fmt))) img.quality = 95;
+          // JPEG saved again at the original's own quality (98 if it can't be read).
+          if (/^JPE?G$/i.test(String(fmt))) img.quality = q0 >= 50 && q0 <= 100 ? q0 : 98;
           img.write(fmt, d => send(d, fmt, img.width, img.height));
         });
       } catch (e) { self.postMessage({ id: data.id, ok: false, message: e.message || String(e) }); }
@@ -505,7 +503,7 @@
   }
   // The edits for one photo: { tone: slider settings or null, crop: fractions as seen or null }. JPEG crop alone is
   // lossless; with tone correction, or for PNG and other formats, ImageMagick does both (PNG stays lossless; JPEG is
-  // re-encoded once at quality 95). GIFs (every frame) can be cropped, not tone-corrected.
+  // re-encoded once at the original's quality). GIFs (every frame) can be cropped, not tone-corrected.
   async function editImage(buf, edit, status = () => {}) {
     const b = new Uint8Array(buf), jpeg = b[0] === 0xFF && b[1] === 0xD8, gif = b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46;
     const crop = edit.crop ? storedCrop(edit.crop, jpeg ? jpegOrientation(b) : 1) : null;

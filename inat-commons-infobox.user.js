@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.24
+// @version      15.25
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -7456,7 +7456,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ro ${opts.researchOnly ? 'checked' : ''}> Research-grade photos only</label>
         <label>Order <select data-sort style="margin-left:4px"><option value="load" ${opts.sort === 'load' ? 'selected' : ''}>As loaded</option><option value="n" ${opts.sort === 'n' ? 'selected' : ''}>Most observations first</option><option value="az" ${opts.sort === 'az' ? 'selected' : ''}>A–Z</option></select></label>
         <div style="color:#54595d;font-size:12px"><a href="#" data-undov>Review and undo edits</a> · <a href="#" data-capsv>Fill missing captions</a> · ${rejected.size ? `<a href="#" data-unrej>Clear rejections</a> · ` : ''}<a href="#" data-recheck title="Saved results are reused for ${QCACHE_DAYS} days, also after script updates">Recheck everything</a>${ls.saved ? ` · ${fmt(ls.saved)} from saved results` : ''}</div>
-        <div style="color:#54595d;font-size:12px">Keys: <b>A</b> approve · <b>R</b> reject · <b>S</b> skip · <b>B</b> back to the previous card · <b>D</b>/<b>M</b>/<b>L</b>/<b>G</b> caption: deceased individual / mating / larva (caterpillar, tadpole, grub or maggot where those apply) / damage caused by (again to undo) · <b>K</b> tag the main photo’s observer as having killed animals (again to untag) · <b>X</b> block the main photo’s observer · <b>←/→/↑/↓</b> or <b>1–9</b> photo · <b>Shift+1–9</b> or drag onto the preview: second photo (image2) · <b>C</b> caption · <b>T</b> tone correction of the main photo (ImageMagick, removes colour casts; sliders under the preview set strength, colour-cast removal, clipping, midtones and saturation, and your last settings are kept; T again for the original. Approving with it on uploads the original, then the correction over it)</div>
+        <div style="color:#54595d;font-size:12px">Keys: <b>A</b> approve · <b>R</b> reject · <b>S</b> skip · <b>B</b> back to the previous card · <b>D</b>/<b>M</b>/<b>L</b>/<b>G</b> caption: deceased individual / mating / larva (caterpillar, tadpole, grub or maggot where those apply) / damage caused by (again to undo) · <b>K</b> tag the main photo’s observer as having killed animals (again to untag) · <b>X</b> block the main photo’s observer · <b>←/→/↑/↓</b> or <b>1–9</b> photo · <b>Shift+1–9</b> or drag onto the preview: second photo (image2) · <b>C</b> caption · <b>T</b> / <b>Shift+T</b> tone correction of the main / second photo (ImageMagick, removes colour casts; sliders under the preview set strength, colour-cast removal, clipping, midtones and saturation, and your last settings are kept; T again for the original. Approving with it on uploads the original, then the correction over it)</div>
         ${(() => { const bs = blocked.list(); return bs.length ? `<details data-bd ${blockOpen ? 'open' : ''} style="font-size:12px;color:#54595d"><summary style="cursor:pointer">Blocked observers (${bs.length})</summary>${bs.map(b => `<div>${b.login ? `<a href="https://www.inaturalist.org/people/${esc(b.login)}" target="_blank">${esc(b.name || b.login)}</a>` : `<a href="https://www.inaturalist.org/people/${esc(b.id)}" target="_blank">${esc(b.name || b.id)}</a>`}${b.reason ? ` · ${esc(b.reason)}` : ''} · <a href="#" data-unblock="${esc(b.id)}">unblock</a></div>`).join('')}</details>` : ''; })()}
         ${(() => { const us = Object.values(usedObservers.all()).sort((a, b) => b.n - a.n); return us.length ? `<details data-ud ${usedOpen ? 'open' : ''} style="font-size:12px;color:#54595d"><summary style="cursor:pointer">Most-used observers (${us.length})</summary>${us.slice(0, 30).map(u => `<div><a href="https://www.inaturalist.org/people/${esc(u.login)}" target="_blank">${esc(u.login)}</a> · ${u.n} photo${u.n === 1 ? '' : 's'}</div>`).join('')}${us.length > 30 ? `<div>… and ${us.length - 30} more</div>` : ''}</details>` : ''; })()}
         <details data-dbg ${dbgOpen ? 'open' : ''} style="font-size:12px;color:#54595d"><summary style="cursor:pointer">Debug log</summary>
@@ -8094,14 +8094,14 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
           <div style="display:flex;flex-direction:column;gap:8px;min-width:0">
             <div data-lineage style="font-size:13px;color:#54595d;min-height:17px"></div>
             <div data-stage title="Drag a thumbnail here to add it as the second image (image2)" style="display:flex;gap:6px;height:420px;border-radius:3px;outline-offset:2px">
-              ${[[sel, 'image', 2], ...(sel2 ? [[sel2, 'image2', 1]] : [])].map(([x, label, grow]) => `<div style="position:relative;flex:${grow} 1 0;min-width:0;background:#eaecf0 url(&quot;${esc(cMedium(x))}&quot;) center/contain no-repeat;border-radius:3px">
-                <a href="${esc(cLink(x))}" target="_blank" style="position:absolute;inset:0"><img data-big="${esc(label === 'image' && card.tone && card.toneUrl?.[card.main] ? card.toneUrl[card.main] : big(x))}" alt="" style="width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .15s"></a>
+              ${[[sel, 'image', 2, card.main], ...(sel2 ? [[sel2, 'image2', 1, card.second]] : [])].map(([x, label, grow, idx]) => `<div data-slot="${idx}" style="position:relative;flex:${grow} 1 0;min-width:0;background:#eaecf0 url(&quot;${esc(cMedium(x))}&quot;) center/contain no-repeat;border-radius:3px">
+                <a href="${esc(cLink(x))}" target="_blank" style="position:absolute;inset:0"><img data-big="${esc(card.toneOn?.[idx] && card.toneUrl?.[idx] ? card.toneUrl[idx] : big(x))}" alt="" style="width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .15s"></a>
                 <span style="position:absolute;left:6px;top:6px;font:bold 11px sans-serif;background:${label === 'image' ? '#36c' : '#14866d'};color:#fff;border-radius:2px;padding:1px 5px">${label}</span>
-                ${label === 'image' && card.tone ? `<span data-tlabel style="position:absolute;left:6px;bottom:6px;font:bold 11px sans-serif;background:#ac6600;color:#fff;border-radius:2px;padding:1px 6px">${card.toneUrl?.[card.main] ? 'tone-corrected preview · T for the original' : esc(card.toneMsg || 'tone-correcting…')}</span>` : ''}
+                ${card.toneOn?.[idx] ? `<span data-tlabel style="position:absolute;left:6px;bottom:6px;font:bold 11px sans-serif;background:#ac6600;color:#fff;border-radius:2px;padding:1px 6px">${card.toneUrl?.[idx] ? `tone-corrected preview · ${label === 'image' ? 'T' : 'Shift+T'} for the original` : esc(card.toneMsg?.[idx] || 'tone-correcting…')}</span>` : ''}
                 ${label === 'image2' ? '<span data-no2b title="Remove the second image" style="position:absolute;right:6px;top:6px;font:bold 13px sans-serif;background:rgba(0,0,0,.6);color:#fff;border-radius:2px;padding:0 6px;cursor:pointer">×</span>' : ''}
               </div>`).join('')}
             </div>
-            ${card.tone ? tonePanelHtml(card) : ''}
+            ${[[card.main, 'image'], [card.second, 'image2']].filter(([i]) => i != null && card.toneOn?.[i]).map(([i, l]) => tonePanelHtml(card, i, sel2 ? l : '')).join('')}
             <div style="font-size:12px;color:#54595d">Main image: ${meta(sel)}${sel.featured ? ' · <b>featured on iNaturalist</b>' : ''}</div>
             ${[prep.cands[card.main], sel2].filter(x => x?.obs).map(x => killers.of(x.obs.user)).filter(Boolean).filter((k, i, a) => a.findIndex(y => y.obs === k.obs) === i).map(k => `<div style="background:#fee7e6;border-left:4px solid #d33;padding:5px 8px;font-size:12px">${killNote(k)}. Approving will ask for confirmation · <a href="#" data-untag="${esc(k.obs)}">remove the tag</a></div>`).join('')}
             <div data-dupes></div>
@@ -8152,7 +8152,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         pre.onload = () => { if (img.isConnected) { img.src = pre.src; img.style.opacity = '1'; } };
         pre.src = img.dataset.big;
       });
-      if (card.tone) wireTonePanel(card);
+      wireTonePanels(card);
       const stage = main.querySelector('[data-stage]');
       stage.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('text/x-queue-pick')) { e.preventDefault(); stage.style.outline = '3px dashed #14866d'; } });
       stage.addEventListener('dragleave', () => { stage.style.outline = ''; });
@@ -8225,37 +8225,42 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
     // T: tone correction of the main photo on or off, with a preview made from iNaturalist's large size. On approval
     // with it on, the correction is made again from the full-size original after that's uploaded, and goes over it
     // as a new version.
+    // Per photo (by its index among the card's photos): on/off, slider settings, the large size, the preview.
     // The large size is read once per photo; each change of the sliders makes a new preview from it (the latest wins).
+    const slotEl = (i, sel) => main.querySelector(`[data-slot="${i}"] ${sel}`);
     async function tonePreview(c, i) {
-      c.toneSrc ||= {};
+      c.toneSrc ||= {}; c.toneMsg ||= {}; c.toneUrl ||= {};
       const x = c.prep.cands[i];
       c.toneSrc[i] ||= request('GET', x.photo.url.replace('/square.', '/large.'), { binary: true, priority: 'high' }).catch(e => { delete c.toneSrc[i]; throw e; });
-      const src = await c.toneSrc[i], params = { ...c.toneP }, key = JSON.stringify(params);
-      const t = await toneCorrect(src.slice(0), m => { c.toneMsg = m; const el = card === c && c.main === i && main.querySelector('[data-tlabel]'); if (el && !c.toneUrl?.[i]) el.textContent = m; }, params);
-      if (card !== c || c.main !== i || JSON.stringify(c.toneP) !== key) return;
-      if (c.toneUrl?.[i]) URL.revokeObjectURL(c.toneUrl[i]);
-      (c.toneUrl ||= {})[i] = URL.createObjectURL(new Blob([t.bytes], { type: t.type }));
-      const img = main.querySelector('[data-stage] img'), lab = main.querySelector('[data-tlabel]');
+      const src = await c.toneSrc[i], params = { ...c.toneP[i] }, key = JSON.stringify(params);
+      const t = await toneCorrect(src.slice(0), m => { c.toneMsg[i] = m; const el = card === c && slotEl(i, '[data-tlabel]'); if (el && !c.toneUrl[i]) el.textContent = m; }, params);
+      if (card !== c || !c.toneOn?.[i] || JSON.stringify(c.toneP[i]) !== key) return;
+      if (c.toneUrl[i]) URL.revokeObjectURL(c.toneUrl[i]);
+      c.toneUrl[i] = URL.createObjectURL(new Blob([t.bytes], { type: t.type }));
+      const img = slotEl(i, 'img'), lab = slotEl(i, '[data-tlabel]');
       if (img) { img.src = c.toneUrl[i]; img.style.opacity = '1'; }
-      if (lab) lab.textContent = 'tone-corrected preview · T for the original';
+      if (lab) lab.textContent = `tone-corrected preview · ${i === c.main ? 'T' : 'Shift+T'} for the original`;
     }
-    let toneTimer = null;
+    const toneTimers = {};
     function toneRefresh(c, i, wait = 0) {
-      clearTimeout(toneTimer);
-      toneTimer = setTimeout(() => tonePreview(c, i).catch(e => {
-        c.tone = false; log('tone preview', e);
+      clearTimeout(toneTimers[i]);
+      toneTimers[i] = setTimeout(() => tonePreview(c, i).catch(e => {
+        c.toneOn[i] = false; log('tone preview', e);
         if (card === c) { renderCard(); alert('Tone correction unavailable for this photo: ' + (e.message || e)); }
       }), wait);
     }
-    async function toggleTone() {
-      const c = card, x = c?.prep?.cands[c.main];
+    // T: the main photo; Shift+T: the second photo (image2). Each has its own sliders, starting from your last settings.
+    function toggleTone(second = false) {
+      const c = card, i = second ? c?.second : c?.main, x = i != null ? c?.prep?.cands[i] : null;
       if (!x || x.commons || x.twin) return;
-      c.tone = !c.tone;
-      c.toneP ||= { ...TONE_DEFAULTS, ...(opts.tone || {}) };   // your last settings
+      c.toneOn ||= {}; c.toneP ||= {};
+      c.toneOn[i] = !c.toneOn[i];
+      c.toneP[i] ||= { ...TONE_DEFAULTS, ...(opts.tone || {}) };
       renderCard();
-      if (c.tone && !c.toneUrl?.[c.main]) toneRefresh(c, c.main);
+      if (c.toneOn[i] && !c.toneUrl?.[i]) toneRefresh(c, i);
     }
-    // Sliders under the photo while T is on.
+    const toneFor = (c, i) => i != null && c.toneOn?.[i] && !c.prep.cands[i].commons && !c.prep.cands[i].twin ? { ...c.toneP[i] } : null;
+    // Sliders under the photos, one row per photo with tone correction on.
     const TONE_SLIDERS = [
       ['strength', 'Strength', 0, 100, 5, v => v + '%'],
       ['cast', 'Colour-cast removal', 0, 100, 5, v => v + '%'],
@@ -8263,28 +8268,30 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       ['gamma', 'Midtones', 0.5, 2, 0.05, v => (v > 1 ? 'brighter ' : v < 1 ? 'darker ' : '') + v],
       ['sat', 'Saturation', 0, 200, 5, v => v + '%'],
     ];
-    function tonePanelHtml(c) {
-      return `<div data-tpanel style="display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;font-size:12px;color:#54595d;background:#f8f9fa;border:1px solid #eaecf0;border-radius:3px;padding:6px 8px">
-        ${TONE_SLIDERS.map(([k, label, min, max, step, f]) => `<label style="display:flex;gap:6px;align-items:center">${label}
-          <input type="range" data-tp="${k}" min="${min}" max="${max}" step="${step}" value="${c.toneP[k]}" style="width:110px">
-          <span data-tpv="${k}" style="min-width:58px;color:#202122">${f(c.toneP[k])}</span></label>`).join('')}
+    function tonePanelHtml(c, i, label) {
+      const P = c.toneP[i];
+      return `<div data-tpanel="${i}" style="display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;font-size:12px;color:#54595d;background:#f8f9fa;border:1px solid #eaecf0;border-radius:3px;padding:6px 8px">
+        ${label ? `<b style="font:bold 11px sans-serif;background:${label === 'image' ? '#36c' : '#14866d'};color:#fff;border-radius:2px;padding:1px 5px">${label}</b>` : ''}
+        ${TONE_SLIDERS.map(([k, name, min, max, step, f]) => `<label style="display:flex;gap:6px;align-items:center">${name}
+          <input type="range" data-tp="${k}" min="${min}" max="${max}" step="${step}" value="${P[k]}" style="width:110px">
+          <span data-tpv="${k}" style="min-width:58px;color:#202122">${f(P[k])}</span></label>`).join('')}
         <a href="#" data-treset>reset</a></div>`;
     }
-    function wireTonePanel(c) {
-      const panel = main.querySelector('[data-tpanel]');
-      if (!panel) return;
-      const i = c.main;
-      panel.querySelectorAll('[data-tp]').forEach(inp => {
-        const [, , , , , f] = TONE_SLIDERS.find(x => x[0] === inp.dataset.tp);
-        inp.oninput = () => { c.toneP[inp.dataset.tp] = +inp.value; panel.querySelector(`[data-tpv="${inp.dataset.tp}"]`).textContent = f(+inp.value); toneRefresh(c, i, 150); };
-        inp.onchange = () => { opts.tone = { ...c.toneP }; saveOpts(); inp.blur(); };
-      });
-      panel.querySelector('[data-treset]').onclick = e => { e.preventDefault(); c.toneP = { ...TONE_DEFAULTS }; opts.tone = { ...c.toneP }; saveOpts(); renderCard(); toneRefresh(c, i); };
+    function wireTonePanels(c) {
+      for (const panel of main.querySelectorAll('[data-tpanel]')) {
+        const i = +panel.dataset.tpanel;
+        panel.querySelectorAll('[data-tp]').forEach(inp => {
+          const [, , , , , f] = TONE_SLIDERS.find(x => x[0] === inp.dataset.tp);
+          inp.oninput = () => { c.toneP[i][inp.dataset.tp] = +inp.value; panel.querySelector(`[data-tpv="${inp.dataset.tp}"]`).textContent = f(+inp.value); toneRefresh(c, i, 150); };
+          inp.onchange = () => { opts.tone = { ...c.toneP[i] }; saveOpts(); inp.blur(); };
+        });
+        panel.querySelector('[data-treset]').onclick = e => { e.preventDefault(); c.toneP[i] = { ...TONE_DEFAULTS }; opts.tone = { ...c.toneP[i] }; saveOpts(); renderCard(); toneRefresh(c, i); };
+      }
     }
     function pick(i) {
       if (!card?.prep || i >= card.prep.cands.length) return;
       if (card.second === i) card.second = null;
-      card.main = i; card.edited1 = false; card.cap1 = ''; card.mode1 = null; card.tone = false; card.toneUrl = {};
+      card.main = i; card.edited1 = false; card.cap1 = ''; card.mode1 = null;
       renderCard(); fillCaption(1);
     }
     function pick2(i) {
@@ -8465,9 +8472,8 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         c.approving = false;
         if (card !== c) return;
       }
-      const tone = c.tone && !c.prep.cands[c.main].commons && !c.prep.cands[c.main].twin ? { ...c.toneP } : null;
-      const picks = [{ ...c.prep.cands[c.main], caption: c.cap1, tone }];
-      if (c.second != null) picks.push({ ...c.prep.cands[c.second], caption: c.cap2 });
+      const picks = [{ ...c.prep.cands[c.main], caption: c.cap1, tone: toneFor(c, c.main) }];
+      if (c.second != null) picks.push({ ...c.prep.cands[c.second], caption: c.cap2, tone: toneFor(c, c.second) });
       const inatPicks = picks.filter(x => x.obs);
       if (!(await killerConfirm(picks.map(x => x.obs?.user || x.twinObs?.user).filter(Boolean)))) return;
       const checked = inatPicks.filter(x => !x.twin);
@@ -8537,7 +8543,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       else if (k === 'k') { e.preventDefault(); toggleKiller(); }
       else if (k === 'x') { e.preventDefault(); blockObserver(); }
       else if (k === 'c') { e.preventDefault(); main.querySelector('[data-cap1]')?.focus(); }
-      else if (k === 't') { e.preventDefault(); toggleTone(); }
+      else if (k === 't') { e.preventDefault(); toggleTone(e.shiftKey); }
       else if (k === 'd' || k === 'm' || k === 'l' || k === 'g') {
         // Caption of the main image: D deceased individual, M mating, L larva, G damage; the same key again goes back.
         e.preventDefault();

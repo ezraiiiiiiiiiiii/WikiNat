@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.27
+// @version      15.28
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -463,11 +463,9 @@
     const a = map(r.x0, r.y0), b = map(r.x1, r.y1);
     return { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) };
   }
-  const cropKept = r => r ? (r.x1 - r.x0) * (r.y1 - r.y0) : 1;
-  // A crop keeping at least this share of the picture counts as minor (COM:OVERWRITE): it goes over the upload as a new
-  // version. A larger crop is uploaded as a new file, "… (cropped).ext", as CropTool does, with {{Extracted from}} on it
-  // and {{Image extracted}} on the original, and the article uses the cropped file.
-  const MINOR_CROP = 0.5;
+  // A crop goes over the upload as a new version, unless you choose "new file" on the card's crop label: then it is
+  // uploaded as "… (cropped).ext", as CropTool does, with {{Extracted from}} on it and {{Image extracted}} on the
+  // original, and the article uses the cropped file (COM:OVERWRITE asks for a new file for substantial crops).
   // Lossless JPEG cropping: libjpeg-turbo's transform (jpegtran -crop) compiled to WebAssembly, from the npm package
   // @smremde/jpegcropscale 1.1.0 (jsDelivr, about 1 MB, cached and checked against its SHA-256), run in a worker. The
   // compressed blocks are cut, not decoded and re-encoded, and the camera data is kept. The top-left corner moves up
@@ -531,7 +529,7 @@
   }
   // After a fresh upload: the edited picture (tone correction and/or crop) goes over the file as a new version, the
   // iNaturalist original staying as the first version in the file history, with {{Retouched picture}} added. A
-  // substantial crop is instead a new file (see MINOR_CROP). Returns { html, file }: file is the one the article uses.
+  // crop marked "new file" is instead a new file. Returns { html, file }: file is the one the article uses.
   const fileText = async f => (await commons.get({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', titles: 'File:' + f })).query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content;
   const beforeCats = (text, line) => { const at = text.search(/^\[\[\s*Category\s*:/mi); return at >= 0 ? text.slice(0, at) + line + '\n' + text.slice(at) : text.replace(/\s*$/, '\n') + line + '\n'; };
   async function uploadBytes(filename, t, comment, code, text) {
@@ -550,7 +548,7 @@
     const note = t.gifTone ? ' · <span style="color:#ac6600">GIF: cropped only, not tone-corrected</span>' : '';
     if (!t.desc) return { html: note, file };
     const size = `${(t.bytes.length / 1048576).toFixed(1)} MB`;
-    if (edit.crop && cropKept(edit.crop) < MINOR_CROP) {   // substantial crop: a new file
+    if (edit.crop?.newFile) {   // a new file
       const ext = file.match(/\.[^.]+$/)?.[0] || '', base = file.slice(0, file.length - ext.length);
       let name = `${base} (cropped)${ext}`;
       for (let n = 2; n < 20; n++) {
@@ -561,7 +559,7 @@
       status(`uploading the cropped file (${size})…`);
       const orig = await fileText(file) || '';
       const text = beforeCats(orig.replace(/^\{\{\s*Image extracted\b[^}]*\}\}\n?/gmi, ''), `{{Extracted from|File:${file}}}` + (edit.tone ? `\n{{Retouched picture|1=${t.desc}}}` : ''));
-      const made = await uploadBytes(name, t, `Cropped from [[:File:${file}]] (${t.desc}) per [[COM:OVERWRITE]]: a substantial crop goes in a new file`, 'C-CROP-NEW', text);
+      const made = await uploadBytes(name, t, `Cropped from [[:File:${file}]] (${t.desc}); the uncropped file stays as it is`, 'C-CROP-NEW', text);
       if (orig) {
         try {
           const now = await fileText(file);
@@ -8459,12 +8457,13 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       const bar = (e, l, t, w, h, cur) => `<div data-ch="${e}" style="position:absolute;left:${l}px;top:${t}px;width:${w}px;height:${h}px;cursor:${cur};pointer-events:auto;display:flex;align-items:center;justify-content:center"><div style="${e === 'l' || e === 'r' ? 'width:4px;height:40px;max-height:60%' : 'height:4px;width:40px;max-width:60%'};background:#fff;border:1px solid #000;border-radius:2px"></div></div>`;
       const d = c.prep.cands[i].photo?.original_dimensions, big = d ? Math.max(d.width, d.height) : 0;
       const ow = d ? (bx.nw >= bx.nh ? big : Math.min(d.width, d.height)) : 0, oh = d ? (bx.nw >= bx.nh ? Math.min(d.width, d.height) : big) : 0;
-      const kept = cropKept(c.crop?.[i]);
+      const nf = !!c.crop?.[i]?.newFile;
       ov.innerHTML = (cut ? shade(bx.x, bx.y, bx.w, T - bx.y) + shade(bx.x, B, bx.w, bx.y + bx.h - B) + shade(bx.x, T, L - bx.x, B - T) + shade(R, T, bx.x + bx.w - R, B - T)
           + `<div style="position:absolute;left:${L}px;top:${T}px;width:${R - L}px;height:${B - T}px;outline:1px dashed #fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)"></div>` : '')
         + bar('l', L - 8, T, 16, B - T, 'ew-resize') + bar('r', R - 8, T, 16, B - T, 'ew-resize') + bar('t', L, T - 8, R - L, 16, 'ns-resize') + bar('b', L, B - 8, R - L, 16, 'ns-resize')
-        + (cut ? `<span style="position:absolute;right:6px;bottom:6px;font:bold 11px sans-serif;background:${kept < MINOR_CROP ? '#6b4ba1' : '#14866d'};color:#fff;border-radius:2px;padding:1px 6px;pointer-events:auto">crop${ow ? ` ${Math.round((r.x1 - r.x0) * ow)}×${Math.round((r.y1 - r.y0) * oh)}` : ''} · ${kept < MINOR_CROP ? 'new file (substantial crop)' : 'over the upload (minor crop)'} <span data-cundo title="Undo the crop" style="cursor:pointer;margin-left:4px">×</span></span>` : '');
+        + (cut ? `<span style="position:absolute;right:6px;bottom:6px;font:bold 11px sans-serif;background:${nf ? '#6b4ba1' : '#14866d'};color:#fff;border-radius:2px;padding:1px 6px;pointer-events:auto">crop${ow ? ` ${Math.round((r.x1 - r.x0) * ow)}×${Math.round((r.y1 - r.y0) * oh)}` : ''} · ${nf ? 'new file' : 'over the upload'} <span data-cnew title="${nf ? 'Upload the crop over the upload instead' : 'Upload the crop as a separate new file, “… (cropped)”'}" style="cursor:pointer;margin-left:4px;text-decoration:underline">${nf ? 'overwrite instead' : 'new file instead'}</span> <span data-cundo title="Undo the crop" style="cursor:pointer;margin-left:4px">×</span></span>` : '');
       ov.querySelector('[data-cundo]')?.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); delete c.crop[i]; layoutCrop(c, i); });
+      ov.querySelector('[data-cnew]')?.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); c.crop[i].newFile = !c.crop[i].newFile; layoutCrop(c, i); });
       ov.querySelectorAll('[data-ch]').forEach(h => h.addEventListener('pointerdown', e => {
         e.preventDefault(); e.stopPropagation();
         const edge = h.dataset.ch, b0 = cropBox(slot), sr = slot.getBoundingClientRect();
@@ -8491,7 +8490,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       }));
     }
     let suppressClick = 0;
-    main.addEventListener('click', e => { if (Date.now() - suppressClick < 400 && e.target.closest('[data-slot]')) { e.preventDefault(); e.stopPropagation(); } }, true);
+    main.addEventListener('click', e => { if (Date.now() - suppressClick < 400 && e.target.closest('[data-slot]') && !e.target.closest('[data-crop]')) { e.preventDefault(); e.stopPropagation(); } }, true);
     function wireCrops(c) {
       for (const ov of main.querySelectorAll('[data-crop]')) {
         const i = +ov.dataset.crop, img = ov.parentElement.querySelector('img');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.25
+// @version      15.26
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -365,10 +365,25 @@
       try {
         await ready;
         const P = { clip: 0.5, cast: 100, gamma: 1, sat: 100, strength: 100, ...(data.params || {}) };
+        const crop = data.crop;   // { x0, y0, x1, y1 } fractions of the stored (unrotated) picture, or null
+        const box = (W, H) => { const x = Math.max(0, Math.round(crop.x0 * W)), y = Math.max(0, Math.round(crop.y0 * H)); return new M.MagickGeometry(x, y, Math.max(1, Math.min(W, Math.round(crop.x1 * W)) - x), Math.max(1, Math.min(H, Math.round(crop.y1 * H)) - y)); };
+        const send = (d, fmt, w, h) => { const out = d.slice(); self.postMessage({ id: data.id, ok: true, out: out.buffer, format: String(fmt), width: w, height: h }, [out.buffer]); };
+        const head = new Uint8Array(data.img, 0, 4);
+        if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) {   // GIF: every frame cropped; no tone correction
+          if (!crop) throw new Error('GIFs can be cropped but not tone-corrected');
+          M.ImageMagick.readCollection(new Uint8Array(data.img), coll => {
+            const W = coll[0].page?.width || coll[0].width, H = coll[0].page?.height || coll[0].height;
+            coll.coalesce();
+            const g = box(coll[0].width, coll[0].height);
+            for (const f of coll) { f.crop(g); f.resetPage(); }
+            coll.optimize();
+            coll.write(M.MagickFormat.Gif, d => send(d, 'GIF', g.width, g.height));
+          });
+          return;
+        }
         M.ImageMagick.read(new Uint8Array(data.img), img => {
           const fmt = img.format;
-          if (/^GIF/i.test(String(fmt))) throw new Error('GIFs are left as they are');
-          img.clone(orig => {
+          if (data.tone) img.clone(orig => {
             const w = img.width, h = img.height, n = img.channelCount, px = img.getPixels(p => p.getArea(0, 0, w, h));
             const color = n >= 3, alpha = n === 4 || n === 2;
             const H = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)], L = new Uint32Array(256);
@@ -387,8 +402,9 @@
             if (P.sat !== 100 && color) img.modulate(new M.Percentage(100), new M.Percentage(P.sat), new M.Percentage(100));
             if (P.strength < 100) img.composite(orig, M.CompositeOperator.Blend, String(100 - P.strength));
           });
+          if (crop) { img.crop(box(img.width, img.height)); img.resetPage(); }
           if (/^JPE?G$/i.test(String(fmt))) img.quality = 95;
-          img.write(fmt, d => { const out = d.slice(); self.postMessage({ id: data.id, ok: true, out: out.buffer, format: String(fmt) }, [out.buffer]); });
+          img.write(fmt, d => send(d, fmt, img.width, img.height));
         });
       } catch (e) { self.postMessage({ id: data.id, ok: false, message: e.message || String(e) }); }
     };
@@ -418,31 +434,151 @@
     const w = await magickWorker(status);
     status('tone-correcting…');
     const id = ++magickSeq;
-    const r = await new Promise((res, rej) => { magickWait.set(id, { res, rej }); w.postMessage({ id, img: buf, params }, [buf]); });
+    const r = await new Promise((res, rej) => { magickWait.set(id, { res, rej }); w.postMessage({ id, img: buf, params, tone: true }, [buf]); });
     return { bytes: new Uint8Array(r.out), type: MIME[r.format.toUpperCase()] || 'application/octet-stream', desc: toneDesc({ ...TONE_DEFAULTS, ...params }) };
   }
-  // After a fresh upload: the tone-corrected picture uploaded over the file as a new version (the iNaturalist original
-  // stays as the first version in the file history), and {{Retouched picture}} added to the file page.
-  async function retouchCommonsFile(file, origUrl, status = () => {}, params = TONE_DEFAULTS) {
-    status('downloading the original…');
-    const t = await toneCorrect(await request('GET', origUrl, { binary: true }), status, params);
-    status(`uploading the tone-corrected version (${(t.bytes.length / 1048576).toFixed(1)} MB)…`);
-    const form = new FormData();
-    for (const [k, v] of Object.entries(tagged({ action: 'upload', filename: file, ignorewarnings: 1, token: await commons.token(), assert: 'user', format: 'json', formatversion: 2,
-      comment: `Tone correction (${t.desc}); the unedited iNaturalist original is the previous version`, _case: 'C-RETOUCH' }))) form.append(k, v);
-    form.append('file', new Blob([t.bytes], { type: t.type }), file);
-    const u = checkApi(await request('POST', API.commons, { form })).upload;
-    if (u?.result !== 'Success') throw new Error('tone-corrected version not uploaded: ' + JSON.stringify(u?.warnings || u));
-    const r = await commons.get({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', titles: 'File:' + file });
-    const text = r.query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content;
-    if (text != null && !/\{\{\s*Retouched( picture)?\s*\|/i.test(text)) {
-      const line = `{{Retouched picture|1=automatic tone correction: ${t.desc}; the unedited iNaturalist original is the first version in the file history}}`;
-      const at = text.search(/^\[\[\s*Category\s*:/mi);
-      const out = at >= 0 ? text.slice(0, at) + line + '\n' + text.slice(at) : text.replace(/\s*$/, '\n') + line + '\n';
-      await commons.post({ action: 'edit', title: 'File:' + file, text: out, token: await commons.token(), assert: 'user', nocreate: 1,
-        summary: 'Add {{Retouched picture}}: tone-corrected version uploaded over the iNaturalist original', _case: 'C-TEMPLATE' });
+  // ----- cropping (drag an edge of a photo on a queue card) -----
+  // The crop is kept as fractions of the picture as you see it; the file may be stored rotated (EXIF orientation),
+  // so the fractions are turned into the stored picture's before cutting.
+  function jpegOrientation(b) {
+    if (b[0] !== 0xFF || b[1] !== 0xD8) return 1;
+    let i = 2;
+    while (i + 10 < b.length && b[i] === 0xFF) {
+      const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+      if (m === 0xDA || m === 0xD9) break;
+      if (m === 0xE1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) {
+        const t = i + 10, le = b[t] === 0x49, u16 = o => le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1];
+        const ifd = t + (le ? (b[t + 4] | (b[t + 5] << 8) | (b[t + 6] << 16) | (b[t + 7] << 24)) : ((b[t + 4] << 24) | (b[t + 5] << 16) | (b[t + 6] << 8) | b[t + 7])) >>> 0;
+        if (ifd + 2 > b.length) return 1;
+        for (let e = 0, n = u16(ifd); e < n; e++) { const o = ifd + 2 + e * 12; if (o + 10 > b.length) break; if (u16(o) === 0x0112) return u16(o + 8) || 1; }
+        return 1;
+      }
+      i += 2 + len;
     }
-    return ` · tone-corrected version uploaded over it (${esc(t.desc)})`;
+    return 1;
+  }
+  function storedCrop(r, o) {
+    const map = { 1: (x, y) => [x, y], 2: (x, y) => [1 - x, y], 3: (x, y) => [1 - x, 1 - y], 4: (x, y) => [x, 1 - y],
+      5: (x, y) => [y, x], 6: (x, y) => [y, 1 - x], 7: (x, y) => [1 - y, 1 - x], 8: (x, y) => [1 - y, x] }[o] || ((x, y) => [x, y]);
+    const a = map(r.x0, r.y0), b = map(r.x1, r.y1);
+    return { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) };
+  }
+  const cropKept = r => r ? (r.x1 - r.x0) * (r.y1 - r.y0) : 1;
+  // A crop keeping at least this share of the picture counts as minor (COM:OVERWRITE): it goes over the upload as a new
+  // version. A larger crop is uploaded as a new file, "… (cropped).ext", as CropTool does, with {{Extracted from}} on it
+  // and {{Image extracted}} on the original, and the article uses the cropped file.
+  const MINOR_CROP = 0.8;
+  // Lossless JPEG cropping: libjpeg-turbo's transform (jpegtran -crop) compiled to WebAssembly, from the npm package
+  // @smremde/jpegcropscale 1.1.0 (jsDelivr, about 1 MB, cached and checked against its SHA-256), run in a worker. The
+  // compressed blocks are cut, not decoded and re-encoded, and the camera data is kept. The top-left corner moves up
+  // and left to the nearest 8 or 16 px block boundary, as jpegtran requires.
+  const JCROP = { base: 'https://cdn.jsdelivr.net/npm/@smremde/jpegcropscale@1.1.0/dist/worker/', cache: 'inat-infobox-jpegcrop-1.1.0',
+    index: ['index.mjs', '5aNayNpI4C6aU+NGO8kAZKGPGRzaUxmmWR8n/rwkF6E='], core: ['jpeg_worker.mjs', 'o004T2WoxcucW66rBhTN/hCvO6v1TanRd7usK1IsYq8='] };
+  let jcropW = null, jcropSeq = 0;
+  const jcropWait = new Map();
+  function jcropWorker(status) {
+    jcropW ||= (async () => {
+      status('getting the lossless JPEG cropper (about 1 MB the first time, cached afterwards)…');
+      const [a, b] = await Promise.all([fetchVerified(JCROP.index, JCROP), fetchVerified(JCROP.core, JCROP)]);
+      const dec = new TextDecoder();
+      // The package's two ES modules joined into one worker script (a worker made from a blob can't import files).
+      const core = dec.decode(b), idx = dec.decode(a);
+      const core2 = core.replace('import.meta.url', 'self.location.href').replace(/export default Module;\s*$/, 'const create_jpeg_worker = Module;\n');
+      const idx2 = idx.replace(/^import create_jpeg_worker from '\.\/jpeg_worker\.mjs';/m, '').replace(/export \{[^}]*\};?\s*$/, '');
+      if (core2 === core || idx2.length === idx.length) throw new Error('the lossless cropper files changed unexpectedly');
+      const main = `self.onmessage = async ({ data }) => {
+        try {
+          await ready;
+          const input = new Uint8Array(data.img), info = getInfo(input), c = data.crop;
+          const left = Math.floor(Math.max(0, c.x0 * info.width) / info.mcuWidth) * info.mcuWidth, top = Math.floor(Math.max(0, c.y0 * info.height) / info.mcuHeight) * info.mcuHeight;
+          const width = Math.max(1, Math.min(info.width, Math.round(c.x1 * info.width)) - left), height = Math.max(1, Math.min(info.height, Math.round(c.y1 * info.height)) - top);
+          const out = jpegtran(input, 1, left, top, height, width);
+          self.postMessage({ id: data.id, ok: true, out: out.buffer, width, height, left, top, fullW: info.width, fullH: info.height }, [out.buffer]);
+        } catch (e) { self.postMessage({ id: data.id, ok: false, message: e.message || String(e) }); }
+      };`;
+      const url = URL.createObjectURL(new Blob([core2, '\n', idx2, '\n', main], { type: 'text/javascript' }));
+      let w;
+      try { w = new Worker(url); } catch (e) { throw new Error(`this page does not allow the cropper to run (${e.message || e})`); }
+      w.onmessage = ({ data }) => { const p = jcropWait.get(data.id); if (!p) return; jcropWait.delete(data.id); if (data.ok) p.res(data); else p.rej(new Error(data.message)); };
+      w.onerror = e => { for (const p of jcropWait.values()) p.rej(new Error(e.message || 'the cropper stopped')); jcropWait.clear(); jcropW = null; try { w.terminate(); } catch (x) {} };
+      return w;
+    })().catch(e => { jcropW = null; throw e; });
+    return jcropW;
+  }
+  // The edits for one photo: { tone: slider settings or null, crop: fractions as seen or null }. JPEG crop alone is
+  // lossless; with tone correction, or for PNG and other formats, ImageMagick does both (PNG stays lossless; JPEG is
+  // re-encoded once at quality 95). GIFs (every frame) can be cropped, not tone-corrected.
+  async function editImage(buf, edit, status = () => {}) {
+    const b = new Uint8Array(buf), jpeg = b[0] === 0xFF && b[1] === 0xD8, gif = b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46;
+    const crop = edit.crop ? storedCrop(edit.crop, jpeg ? jpegOrientation(b) : 1) : null;
+    const tone = gif ? null : edit.tone;
+    const parts = [];
+    if (tone) parts.push('tone correction: ' + toneDesc({ ...TONE_DEFAULTS, ...tone }));
+    if (jpeg && crop && !tone) {
+      const w = await jcropWorker(status);
+      status('cropping losslessly…');
+      const id = ++jcropSeq;
+      const r = await new Promise((res, rej) => { jcropWait.set(id, { res, rej }); w.postMessage({ id, img: buf, crop }, [buf]); });
+      parts.push(`lossless crop to ${r.width}×${r.height} from ${r.fullW}×${r.fullH} (jpegtran)`);
+      return { bytes: new Uint8Array(r.out), type: 'image/jpeg', desc: parts.join('; '), width: r.width, height: r.height, gifTone: false };
+    }
+    const w = await magickWorker(status);
+    status(tone && crop ? 'tone-correcting and cropping…' : crop ? 'cropping…' : 'tone-correcting…');
+    const id = ++magickSeq;
+    const r = await new Promise((res, rej) => { magickWait.set(id, { res, rej }); w.postMessage({ id, img: buf, params: tone || {}, tone: !!tone, crop }, [buf]); });
+    if (crop) parts.push(`${jpeg ? 'crop' : 'lossless crop'} to ${r.width}×${r.height}${gif ? ', every frame' : ''} (ImageMagick)`);
+    return { bytes: new Uint8Array(r.out), type: MIME[r.format.toUpperCase()] || 'application/octet-stream', desc: parts.join('; '), width: r.width, height: r.height, gifTone: gif && !!edit.tone };
+  }
+  // After a fresh upload: the edited picture (tone correction and/or crop) goes over the file as a new version, the
+  // iNaturalist original staying as the first version in the file history, with {{Retouched picture}} added. A
+  // substantial crop is instead a new file (see MINOR_CROP). Returns { html, file }: file is the one the article uses.
+  const fileText = async f => (await commons.get({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', titles: 'File:' + f })).query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content;
+  const beforeCats = (text, line) => { const at = text.search(/^\[\[\s*Category\s*:/mi); return at >= 0 ? text.slice(0, at) + line + '\n' + text.slice(at) : text.replace(/\s*$/, '\n') + line + '\n'; };
+  async function uploadBytes(filename, t, comment, code, text) {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(tagged({ action: 'upload', filename, ignorewarnings: 1, token: await commons.token(), assert: 'user', format: 'json', formatversion: 2,
+      comment, ...(text ? { text } : {}), _case: code }))) form.append(k, v);
+    form.append('file', new Blob([t.bytes], { type: t.type }), filename);
+    const u = checkApi(await request('POST', API.commons, { form })).upload;
+    if (u?.result !== 'Success') throw new Error('not uploaded: ' + JSON.stringify(u?.warnings || u));
+    return u.filename || filename;
+  }
+  async function retouchCommonsFile(file, origUrl, status = () => {}, edit = {}) {
+    if (!edit.tone && !edit.crop) return { html: '', file };
+    status('downloading the original…');
+    const t = await editImage(await request('GET', origUrl, { binary: true }), edit, status);
+    const note = t.gifTone ? ' · <span style="color:#ac6600">GIF: cropped only, not tone-corrected</span>' : '';
+    if (!t.desc) return { html: note, file };
+    const size = `${(t.bytes.length / 1048576).toFixed(1)} MB`;
+    if (edit.crop && cropKept(edit.crop) < MINOR_CROP) {   // substantial crop: a new file
+      const ext = file.match(/\.[^.]+$/)?.[0] || '', base = file.slice(0, file.length - ext.length);
+      let name = `${base} (cropped)${ext}`;
+      for (let n = 2; n < 20; n++) {
+        const q = await commons.get({ action: 'query', titles: 'File:' + name });
+        if (q.query?.pages?.[0]?.missing) break;
+        name = `${base} (cropped ${n})${ext}`;
+      }
+      status(`uploading the cropped file (${size})…`);
+      const orig = await fileText(file) || '';
+      const text = beforeCats(orig.replace(/^\{\{\s*Image extracted\b[^}]*\}\}\n?/gmi, ''), `{{Extracted from|File:${file}}}` + (edit.tone ? `\n{{Retouched picture|1=${t.desc}}}` : ''));
+      const made = await uploadBytes(name, t, `Cropped from [[:File:${file}]] (${t.desc}) per [[COM:OVERWRITE]]: a substantial crop goes in a new file`, 'C-CROP-NEW', text);
+      if (orig) {
+        try {
+          const now = await fileText(file);
+          await commons.post({ action: 'edit', title: 'File:' + file, text: beforeCats(now, `{{Image extracted|${made}}}`), token: await commons.token(), assert: 'user', nocreate: 1,
+            summary: `Add {{Image extracted}}: [[:File:${made}]]`, _case: 'C-TEMPLATE' });
+        } catch (e) { log('Image extracted', e); }
+      }
+      return { html: ` · cropped into a new file <a href="${esc(commonsUrl(made))}" target="_blank">${esc(made)}</a> (${esc(t.desc)}), used in the article`, file: made, newFile: true };
+    }
+    status(`uploading the edited version (${size})…`);
+    await uploadBytes(file, t, `${t.desc[0].toUpperCase() + t.desc.slice(1)}; the unedited iNaturalist original is the previous version`, edit.crop ? 'C-RETOUCH-CROP' : 'C-RETOUCH');
+    const text = await fileText(file);
+    if (text != null && !/\{\{\s*Retouched( picture)?\s*\|/i.test(text)) {
+      await commons.post({ action: 'edit', title: 'File:' + file, text: beforeCats(text, `{{Retouched picture|1=${t.desc}; the unedited iNaturalist original is the first version in the file history}}`),
+        token: await commons.token(), assert: 'user', nocreate: 1, summary: 'Add {{Retouched picture}}: edited version uploaded over the iNaturalist original', _case: 'C-TEMPLATE' });
+    }
+    return { html: ` · edited version uploaded over it (${esc(t.desc)})${note}`, file };
   }
   // The larger iNaturalist original uploaded over a Commons file holding the same picture (not over featured,
   // quality or valued images). Returns whether it was uploaded.
@@ -7350,10 +7486,17 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
               catch (e) { msg += `<br><span style="color:#d33">Structured data not added: ${esc(e.message || e)}</span>`; }
             }
           }
-          if (p.tone && !r.video) {
-            if (!r.uploaded) msg += ' · <span style="color:#ac6600">not tone-corrected: the file was already on Commons</span>';
-            else try { msg += await retouchCommonsFile(r.file, uploadInfo(p.obs, p.photo).origUrl, t => st(pre + t), p.tone); }
-            catch (e) { msg += `<br><span style="color:#d33">Tone correction not uploaded: ${esc(e.message || e)}</span>`; }
+          if ((p.tone || p.crop) && r.video) msg += ' · <span style="color:#ac6600">not edited: converted to a video</span>';
+          else if (p.tone || p.crop) {
+            if (!r.uploaded) msg += ' · <span style="color:#ac6600">not edited: the file was already on Commons</span>';
+            else try {
+              const e2 = await retouchCommonsFile(r.file, uploadInfo(p.obs, p.photo).origUrl, t => st(pre + t), { tone: p.tone, crop: p.crop });
+              msg += e2.html;
+              if (e2.newFile) {
+                r.file = e2.file;
+                if (CONFIG.structuredData) try { await addStructuredData(r.file, p.obs, p.photo, prep.tx.qid ? { qid: prep.tx.qid } : null, p.caption); } catch (e) { log('structured data (crop)', e); }
+              }
+            } catch (e) { msg += `<br><span style="color:#d33">Edit not uploaded: ${esc(e.message || e)}</span>`; }
           }
           if (leaveOut) { msg += `<br><span style="color:#d33">GIF over ${CONFIG.maxGifSeconds} s that couldn’t be converted: left out of the infobox (MOS:ANIMATION).</span>`; continue; }
           files.push({ file: r.file, caption: (p.caption || '').trim(), video: !!r.video, obs: p.obs });
@@ -7456,7 +7599,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-ro ${opts.researchOnly ? 'checked' : ''}> Research-grade photos only</label>
         <label>Order <select data-sort style="margin-left:4px"><option value="load" ${opts.sort === 'load' ? 'selected' : ''}>As loaded</option><option value="n" ${opts.sort === 'n' ? 'selected' : ''}>Most observations first</option><option value="az" ${opts.sort === 'az' ? 'selected' : ''}>A–Z</option></select></label>
         <div style="color:#54595d;font-size:12px"><a href="#" data-undov>Review and undo edits</a> · <a href="#" data-capsv>Fill missing captions</a> · ${rejected.size ? `<a href="#" data-unrej>Clear rejections</a> · ` : ''}<a href="#" data-recheck title="Saved results are reused for ${QCACHE_DAYS} days, also after script updates">Recheck everything</a>${ls.saved ? ` · ${fmt(ls.saved)} from saved results` : ''}</div>
-        <div style="color:#54595d;font-size:12px">Keys: <b>A</b> approve · <b>R</b> reject · <b>S</b> skip · <b>B</b> back to the previous card · <b>D</b>/<b>M</b>/<b>L</b>/<b>G</b> caption: deceased individual / mating / larva (caterpillar, tadpole, grub or maggot where those apply) / damage caused by (again to undo) · <b>K</b> tag the main photo’s observer as having killed animals (again to untag) · <b>X</b> block the main photo’s observer · <b>←/→/↑/↓</b> or <b>1–9</b> photo · <b>Shift+1–9</b> or drag onto the preview: second photo (image2) · <b>C</b> caption · <b>T</b> / <b>Shift+T</b> tone correction of the main / second photo (ImageMagick, removes colour casts; sliders under the preview set strength, colour-cast removal, clipping, midtones and saturation, and your last settings are kept; T again for the original. Approving with it on uploads the original, then the correction over it)</div>
+        <div style="color:#54595d;font-size:12px">Keys: <b>A</b> approve · <b>R</b> reject · <b>S</b> skip · <b>B</b> back to the previous card · <b>D</b>/<b>M</b>/<b>L</b>/<b>G</b> caption: deceased individual / mating / larva (caterpillar, tadpole, grub or maggot where those apply) / damage caused by (again to undo) · <b>K</b> tag the main photo’s observer as having killed animals (again to untag) · <b>X</b> block the main photo’s observer · <b>←/→/↑/↓</b> or <b>1–9</b> photo · <b>Shift+1–9</b> or drag onto the preview: second photo (image2) · <b>C</b> caption · drag a photo's edge to crop it (lossless for JPEG; × on the label undoes it) · <b>T</b> / <b>Shift+T</b> tone correction of the main / second photo (ImageMagick, removes colour casts; sliders under the preview set strength, colour-cast removal, clipping, midtones and saturation, and your last settings are kept; T again for the original. Approving with it on uploads the original, then the correction over it)</div>
         ${(() => { const bs = blocked.list(); return bs.length ? `<details data-bd ${blockOpen ? 'open' : ''} style="font-size:12px;color:#54595d"><summary style="cursor:pointer">Blocked observers (${bs.length})</summary>${bs.map(b => `<div>${b.login ? `<a href="https://www.inaturalist.org/people/${esc(b.login)}" target="_blank">${esc(b.name || b.login)}</a>` : `<a href="https://www.inaturalist.org/people/${esc(b.id)}" target="_blank">${esc(b.name || b.id)}</a>`}${b.reason ? ` · ${esc(b.reason)}` : ''} · <a href="#" data-unblock="${esc(b.id)}">unblock</a></div>`).join('')}</details>` : ''; })()}
         ${(() => { const us = Object.values(usedObservers.all()).sort((a, b) => b.n - a.n); return us.length ? `<details data-ud ${usedOpen ? 'open' : ''} style="font-size:12px;color:#54595d"><summary style="cursor:pointer">Most-used observers (${us.length})</summary>${us.slice(0, 30).map(u => `<div><a href="https://www.inaturalist.org/people/${esc(u.login)}" target="_blank">${esc(u.login)}</a> · ${u.n} photo${u.n === 1 ? '' : 's'}</div>`).join('')}${us.length > 30 ? `<div>… and ${us.length - 30} more</div>` : ''}</details>` : ''; })()}
         <details data-dbg ${dbgOpen ? 'open' : ''} style="font-size:12px;color:#54595d"><summary style="cursor:pointer">Debug log</summary>
@@ -8098,6 +8241,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
                 <a href="${esc(cLink(x))}" target="_blank" style="position:absolute;inset:0"><img data-big="${esc(card.toneOn?.[idx] && card.toneUrl?.[idx] ? card.toneUrl[idx] : big(x))}" alt="" style="width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .15s"></a>
                 <span style="position:absolute;left:6px;top:6px;font:bold 11px sans-serif;background:${label === 'image' ? '#36c' : '#14866d'};color:#fff;border-radius:2px;padding:1px 5px">${label}</span>
                 ${card.toneOn?.[idx] ? `<span data-tlabel style="position:absolute;left:6px;bottom:6px;font:bold 11px sans-serif;background:#ac6600;color:#fff;border-radius:2px;padding:1px 6px">${card.toneUrl?.[idx] ? `tone-corrected preview · ${label === 'image' ? 'T' : 'Shift+T'} for the original` : esc(card.toneMsg?.[idx] || 'tone-correcting…')}</span>` : ''}
+                ${x.obs && !x.commons && !x.twin ? `<div data-crop="${idx}" style="position:absolute;inset:0;pointer-events:none"></div>` : ''}
                 ${label === 'image2' ? '<span data-no2b title="Remove the second image" style="position:absolute;right:6px;top:6px;font:bold 13px sans-serif;background:rgba(0,0,0,.6);color:#fff;border-radius:2px;padding:0 6px;cursor:pointer">×</span>' : ''}
               </div>`).join('')}
             </div>
@@ -8153,6 +8297,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         pre.src = img.dataset.big;
       });
       wireTonePanels(card);
+      wireCrops(card);
       const stage = main.querySelector('[data-stage]');
       stage.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('text/x-queue-pick')) { e.preventDefault(); stage.style.outline = '3px dashed #14866d'; } });
       stage.addEventListener('dragleave', () => { stage.style.outline = ''; });
@@ -8288,6 +8433,73 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         panel.querySelector('[data-treset]').onclick = e => { e.preventDefault(); c.toneP[i] = { ...TONE_DEFAULTS }; opts.tone = { ...c.toneP[i] }; saveOpts(); renderCard(); toneRefresh(c, i); };
       }
     }
+    // Cropping: hover a photo and drag any edge (the handles show on hover); the crop is used on approval. "×" on the
+    // label undoes it. The label says whether the crop is minor (goes over the upload) or becomes a new file.
+    const cropFor = (c, i) => i != null && c.crop?.[i] && !c.prep.cands[i].commons && !c.prep.cands[i].twin ? { ...c.crop[i] } : null;
+    if (!document.getElementById('inat-crop-css')) {
+      const st = document.createElement('style'); st.id = 'inat-crop-css';
+      st.textContent = '[data-slot] [data-ch]{opacity:0;transition:opacity .12s}[data-slot]:hover [data-ch],[data-ch].on{opacity:1}';
+      document.head.appendChild(st);
+    }
+    function cropBox(slot) {   // where the picture sits inside the slot (object-fit: contain)
+      const img = slot.querySelector('img'), W = slot.clientWidth, H = slot.clientHeight;
+      const nw = img?.naturalWidth, nh = img?.naturalHeight;
+      if (!nw || !nh || !W || !H) return null;
+      const k = Math.min(W / nw, H / nh), w = nw * k, h = nh * k;
+      return { x: (W - w) / 2, y: (H - h) / 2, w, h, nw, nh };
+    }
+    function layoutCrop(c, i) {
+      const slot = main.querySelector(`[data-slot="${i}"]`), ov = slot?.querySelector('[data-crop]');
+      if (!ov) return;
+      const bx = cropBox(slot);
+      if (!bx) { ov.innerHTML = ''; return; }
+      const r = c.crop?.[i] || { x0: 0, y0: 0, x1: 1, y1: 1 }, cut = !!c.crop?.[i];
+      const L = bx.x + r.x0 * bx.w, T = bx.y + r.y0 * bx.h, R = bx.x + r.x1 * bx.w, B = bx.y + r.y1 * bx.h;
+      const shade = (l, t, w, h) => `<div style="position:absolute;left:${l}px;top:${t}px;width:${Math.max(0, w)}px;height:${Math.max(0, h)}px;background:rgba(0,0,0,.55)"></div>`;
+      const bar = (e, l, t, w, h, cur) => `<div data-ch="${e}" style="position:absolute;left:${l}px;top:${t}px;width:${w}px;height:${h}px;cursor:${cur};pointer-events:auto;display:flex;align-items:center;justify-content:center"><div style="${e === 'l' || e === 'r' ? 'width:4px;height:40px;max-height:60%' : 'height:4px;width:40px;max-width:60%'};background:#fff;border:1px solid #000;border-radius:2px"></div></div>`;
+      const d = c.prep.cands[i].photo?.original_dimensions, big = d ? Math.max(d.width, d.height) : 0;
+      const ow = d ? (bx.nw >= bx.nh ? big : Math.min(d.width, d.height)) : 0, oh = d ? (bx.nw >= bx.nh ? Math.min(d.width, d.height) : big) : 0;
+      const kept = cropKept(c.crop?.[i]);
+      ov.innerHTML = (cut ? shade(bx.x, bx.y, bx.w, T - bx.y) + shade(bx.x, B, bx.w, bx.y + bx.h - B) + shade(bx.x, T, L - bx.x, B - T) + shade(R, T, bx.x + bx.w - R, B - T)
+          + `<div style="position:absolute;left:${L}px;top:${T}px;width:${R - L}px;height:${B - T}px;outline:1px dashed #fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)"></div>` : '')
+        + bar('l', L - 8, T, 16, B - T, 'ew-resize') + bar('r', R - 8, T, 16, B - T, 'ew-resize') + bar('t', L, T - 8, R - L, 16, 'ns-resize') + bar('b', L, B - 8, R - L, 16, 'ns-resize')
+        + (cut ? `<span style="position:absolute;right:6px;bottom:6px;font:bold 11px sans-serif;background:${kept < MINOR_CROP ? '#6b4ba1' : '#14866d'};color:#fff;border-radius:2px;padding:1px 6px;pointer-events:auto">crop${ow ? ` ${Math.round((r.x1 - r.x0) * ow)}×${Math.round((r.y1 - r.y0) * oh)}` : ''} · ${kept < MINOR_CROP ? 'new file (substantial crop)' : 'over the upload (minor crop)'} <span data-cundo title="Undo the crop" style="cursor:pointer;margin-left:4px">×</span></span>` : '');
+      ov.querySelector('[data-cundo]')?.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); delete c.crop[i]; layoutCrop(c, i); });
+      ov.querySelectorAll('[data-ch]').forEach(h => h.addEventListener('pointerdown', e => {
+        e.preventDefault(); e.stopPropagation();
+        const edge = h.dataset.ch, b0 = cropBox(slot), sr = slot.getBoundingClientRect();
+        if (!b0) return;
+        c.crop ||= {};
+        const cur = { ...(c.crop[i] || { x0: 0, y0: 0, x1: 1, y1: 1 }) };
+        // Listening on the window: the handles are redrawn while you drag.
+        const move = ev => {
+          const fx = Math.min(1, Math.max(0, (ev.clientX - sr.left - b0.x) / b0.w)), fy = Math.min(1, Math.max(0, (ev.clientY - sr.top - b0.y) / b0.h));
+          if (edge === 'l') cur.x0 = Math.min(fx, cur.x1 - 0.05); else if (edge === 'r') cur.x1 = Math.max(fx, cur.x0 + 0.05);
+          else if (edge === 't') cur.y0 = Math.min(fy, cur.y1 - 0.05); else cur.y1 = Math.max(fy, cur.y0 + 0.05);
+          c.crop[i] = { ...cur };
+          layoutCrop(c, i);
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
+          slot.dataset.cropping = ''; suppressClick = Date.now();
+          const r2 = c.crop[i];
+          if (r2 && r2.x0 < 0.003 && r2.y0 < 0.003 && r2.x1 > 0.997 && r2.y1 > 0.997) delete c.crop[i];   // back to the full picture
+          layoutCrop(c, i);
+        };
+        slot.dataset.cropping = '1';
+        window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+      }));
+    }
+    let suppressClick = 0;
+    main.addEventListener('click', e => { if (Date.now() - suppressClick < 400 && e.target.closest('[data-slot]')) { e.preventDefault(); e.stopPropagation(); } }, true);
+    function wireCrops(c) {
+      for (const ov of main.querySelectorAll('[data-crop]')) {
+        const i = +ov.dataset.crop, img = ov.parentElement.querySelector('img');
+        img?.addEventListener('load', () => { if (card === c) layoutCrop(c, i); });
+        layoutCrop(c, i);
+      }
+    }
+    window.addEventListener('resize', () => { if (card?.prep) for (const ov of main.querySelectorAll('[data-crop]')) layoutCrop(card, +ov.dataset.crop); });
     function pick(i) {
       if (!card?.prep || i >= card.prep.cands.length) return;
       if (card.second === i) card.second = null;
@@ -8472,8 +8684,8 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         c.approving = false;
         if (card !== c) return;
       }
-      const picks = [{ ...c.prep.cands[c.main], caption: c.cap1, tone: toneFor(c, c.main) }];
-      if (c.second != null) picks.push({ ...c.prep.cands[c.second], caption: c.cap2, tone: toneFor(c, c.second) });
+      const picks = [{ ...c.prep.cands[c.main], caption: c.cap1, tone: toneFor(c, c.main), crop: cropFor(c, c.main) }];
+      if (c.second != null) picks.push({ ...c.prep.cands[c.second], caption: c.cap2, tone: toneFor(c, c.second), crop: cropFor(c, c.second) });
       const inatPicks = picks.filter(x => x.obs);
       if (!(await killerConfirm(picks.map(x => x.obs?.user || x.twinObs?.user).filter(Boolean)))) return;
       const checked = inatPicks.filter(x => !x.twin);

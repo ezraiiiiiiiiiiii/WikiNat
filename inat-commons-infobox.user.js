@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.29
+// @version      15.30
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -1547,8 +1547,9 @@
   const sanitizeName = s => decodeEntities(s)
     .replace(/[#<>\[\]|{}:\/\\]/g, '-')
     .replace(/&(?=[a-z0-9#]+;)/gi, 'and ')
-    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028-\u202e\ufeff]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/g, '')
     .replace(/~{3,}/g, '-')
+    .replace(/_/g, ' ')      // an underscore is a space in a page name ("stli_ - …" would become "stli - …")
     .replace(/\s+/g, ' ').trim();
   const wikiSafe = s => String(s ?? '').replace(/\|/g, '&#124;').replace(/[\[\]{}]/g, '');
 
@@ -3394,7 +3395,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 
   // Returns { file, uploaded: bool }
   async function uploadToCommons(obs, photo, status, description, commonsCat, infoOpts) {
-    const { origUrl, filename, text } = uploadInfo(obs, photo, description, commonsCat, infoOpts);
+    let { origUrl, filename, text } = uploadInfo(obs, photo, description, commonsCat, infoOpts);
     status('Checking Commons for an existing copy…');
     try {
       const buf = await request('GET', origUrl, { binary: true });
@@ -3426,10 +3427,14 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
     }
     status('Uploading to Commons…');
     const token = await commons.token();
-    const r = await commons.post({
-      action: 'upload', filename, url: origUrl, text, comment: CONFIG.commonsSummary(obs.id), token, assert: 'user', _case: 'C-UPLOAD',
-    });
-    const u = r.upload;
+    const post = name => commons.post({ action: 'upload', filename: name, url: origUrl, text, comment: CONFIG.commonsSummary(obs.id), token, assert: 'user', _case: 'C-UPLOAD' });
+    let u = (await post(filename)).upload;
+    // badfilename: Commons changed the name (a character it doesn't allow in file names) and says what it would
+    // use instead; upload again under that name.
+    if (u.result !== 'Success' && u.warnings?.badfilename && Object.keys(u.warnings).length === 1) {
+      filename = String(u.warnings.badfilename).replace(/_/g, ' ');
+      u = (await post(filename)).upload;
+    }
     if (u.result === 'Success') { fileHow.set(howKey(u.filename), 'NEW'); return { file: u.filename.replace(/_/g, ' '), uploaded: true }; }
     if (u.warnings?.duplicate) return { file: [].concat(u.warnings.duplicate)[0].replace(/_/g, ' '), uploaded: false };
     if (u.warnings?.exists) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.30
+// @version      15.31
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -540,6 +540,8 @@
     return u.filename || filename;
   }
   async function retouchCommonsFile(file, origUrl, status = () => {}, edit = {}) {
+    // edit.general: a file edited on its own page (Commons editor), not one just uploaded from iNaturalist.
+    const kept = edit.general ? 'the unedited version is kept in the file history' : 'the unedited iNaturalist original is the previous version';
     if (!edit.tone && !edit.crop) return { html: '', file };
     status('downloading the original…');
     const t = await editImage(await request('GET', origUrl, { binary: true }), edit, status);
@@ -565,14 +567,14 @@
             summary: `Add {{Image extracted}}: [[:File:${made}]]`, _case: 'C-TEMPLATE' });
         } catch (e) { log('Image extracted', e); }
       }
-      return { html: ` · cropped into a new file <a href="${esc(commonsUrl(made))}" target="_blank">${esc(made)}</a> (${esc(t.desc)}), used in the article`, file: made, newFile: true };
+      return { html: ` · cropped into a new file <a href="${esc(commonsUrl(made))}" target="_blank">${esc(made)}</a> (${esc(t.desc)})${edit.general ? '' : ', used in the article'}`, file: made, newFile: true };
     }
     status(`uploading the edited version (${size})…`);
-    await uploadBytes(file, t, `${t.desc[0].toUpperCase() + t.desc.slice(1)}; the unedited iNaturalist original is the previous version`, edit.crop ? 'C-RETOUCH-CROP' : 'C-RETOUCH');
+    await uploadBytes(file, t, `${t.desc[0].toUpperCase() + t.desc.slice(1)}; ${kept}`, edit.crop ? 'C-RETOUCH-CROP' : 'C-RETOUCH');
     const text = await fileText(file);
     if (text != null && !/\{\{\s*Retouched( picture)?\s*\|/i.test(text)) {
-      await commons.post({ action: 'edit', title: 'File:' + file, text: beforeCats(text, `{{Retouched picture|1=${t.desc}; the unedited iNaturalist original is the first version in the file history}}`),
-        token: await commons.token(), assert: 'user', nocreate: 1, summary: 'Add {{Retouched picture}}: edited version uploaded over the iNaturalist original', _case: 'C-TEMPLATE' });
+      await commons.post({ action: 'edit', title: 'File:' + file, text: beforeCats(text, `{{Retouched picture|1=${t.desc}; ${edit.general ? 'the unedited version is kept' : 'the unedited iNaturalist original is the first version'} in the file history}}`),
+        token: await commons.token(), assert: 'user', nocreate: 1, summary: `Add {{Retouched picture}}: edited version uploaded over ${edit.general ? 'the previous one' : 'the iNaturalist original'}`, _case: 'C-TEMPLATE' });
     }
     return { html: ` · edited version uploaded over it (${esc(t.desc)})${note}`, file };
   }
@@ -842,7 +844,7 @@
   const checkApi = r => { if (r.error) throw new Error(r.error.info || r.error.code); return r; };
   // Every edit and upload says which interface made it, so they can be filtered by summary: the photo queue page,
   // the dialogs on Wikipedia articles, the panels on iNaturalist, or the button on Commons file pages.
-  const IFACE = /(^|\.)inaturalist\.org$/.test(location.hostname) ? 'iNat dialog interface'
+  let IFACE = /(^|\.)inaturalist\.org$/.test(location.hostname) ? 'iNat dialog interface'
     : location.hostname === 'commons.wikimedia.org' ? 'Commons button interface'
     : /^\/wiki\/Special:BlankPage\/iNat-queue\/?$/i.test(decodeURIComponent(location.pathname)) ? 'cat queue interface'
     : new URLSearchParams(location.search).has(PARAM) ? 'Commons button interface' : 'Wiki dialog interface';
@@ -854,7 +856,10 @@
   //              the infobox), WP-BELOW (added below the infobox), WP-CAPTION (caption added), WP-TALK (photo request
   //              removed from the talk page), WP-UNDO, WP-TALK-UNDO
   //   Commons    C-UPLOAD (new file from iNaturalist), C-OVERWRITE (larger original uploaded over the same picture),
-  //              C-TEMPLATE ({{iNaturalist}} added to a file page), C-SDC (structured data)
+  //              C-TEMPLATE (a template added to a file page), C-SDC (structured data), C-RETOUCH (tone-corrected
+  //              version uploaded over a file), C-RETOUCH-CROP (cropped, or cropped and tone-corrected, version over
+  //              it), C-CROP-NEW (crop uploaded as a new file). The Commons editor (T on any file page) is
+  //              "Commons editor interface".
   //   Wikidata   WD-P18 (image), WD-P10 (video), WD-P3151 (iNaturalist taxon ID), WD-UNDO
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info.script?.version) || '?';
   const tagged = p => {
@@ -5680,10 +5685,144 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
   }
 
   // ---------- Commons file page: button ----------
+  // ---------- Commons: image editor (T on any file page) ----------
+  // Tone correction and cropping for any JPEG, PNG or GIF on Commons, the same as on queue cards: the edited version
+  // goes over the file as a new version (the previous one stays in the file history) with {{Retouched picture}}, or a
+  // crop goes into a new "… (cropped)" file. The preview is made from a 1600 px thumbnail; the edit itself from the
+  // full-size current version.
+  const TONE_KEY = 'inatInfobox.toneSettings';
+  const TONE_SLIDER_DEFS = [
+    ['strength', 'Strength', 0, 100, 5, v => v + '%'],
+    ['cast', 'Colour-cast removal', 0, 100, 5, v => v + '%'],
+    ['clip', 'Clipping', 0, 3, 0.1, v => v + '%'],
+    ['gamma', 'Midtones', 0.5, 2, 0.05, v => (v > 1 ? 'brighter ' : v < 1 ? 'darker ' : '') + v],
+    ['sat', 'Saturation', 0, 200, 5, v => v + '%'],
+  ];
+  async function commonsEditor(file) {
+    const ii = (await commons.get({ action: 'query', titles: 'File:' + file, prop: 'imageinfo', iiprop: 'url|size|mime|user', iiurlwidth: 1600 })).query?.pages?.[0]?.imageinfo?.[0];
+    if (!ii) throw new Error('no file information');
+    if (!/^image\/(jpeg|png|gif)$/.test(ii.mime)) throw new Error(`${ii.mime} files can't be edited here (JPEG, PNG and GIF only).`);
+    const gif = ii.mime === 'image/gif', me = pageCfg('wgUserName');
+    const st = { tone: !gif, P: { ...TONE_DEFAULTS, ...(lsGet(TONE_KEY, null) || {}) }, crop: null, previewUrl: null, busy: false };
+    const ov = document.createElement('div');
+    ov.id = 'inat-ced';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font:14px sans-serif;color:#202122';
+    ov.innerHTML = `<div style="background:#fff;border-radius:4px;box-shadow:0 4px 24px rgba(0,0,0,.4);width:min(1200px,96vw);max-height:96vh;display:flex;flex-direction:column;gap:8px;padding:12px 14px;box-sizing:border-box">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline"><b>Edit ${esc(file)}</b><span style="color:#72777d;font-size:12px">${ii.width}×${ii.height} · ${(ii.size / 1048576).toFixed(1)} MB · uploaded by ${esc(ii.user)}</span></div>
+      ${ii.user !== me ? `<div style="background:#fef6e7;border-left:4px solid #ac6600;padding:5px 8px;font-size:12px">The current version is ${esc(ii.user)}'s. Per <a href="https://commons.wikimedia.org/wiki/Commons:Overwriting_existing_files" target="_blank">COM:OVERWRITE</a>, overwrite only for minor, uncontroversial fixes; otherwise use a new file.</div>` : ''}
+      <div data-cstage style="position:relative;flex:1 1 auto;min-height:300px;height:62vh;background:#eaecf0;border-radius:3px;overflow:hidden"><img src="${esc(ii.thumburl || ii.url)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain"><div data-cov style="position:absolute;inset:0;pointer-events:none"></div><span data-cmsg style="position:absolute;left:6px;bottom:6px;font:bold 11px sans-serif;background:#ac6600;color:#fff;border-radius:2px;padding:1px 6px;display:none"></span></div>
+      <div style="display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;font-size:12px;color:#54595d;background:#f8f9fa;border:1px solid #eaecf0;border-radius:3px;padding:6px 8px">
+        <label style="display:flex;gap:4px;align-items:center;color:#202122"><input type="checkbox" data-ctone ${st.tone ? 'checked' : ''} ${gif ? 'disabled' : ''}><b>Tone correction</b>${gif ? ' (not for GIFs)' : ''}</label>
+        ${TONE_SLIDER_DEFS.map(([k, name, min, max, step, f]) => `<label style="display:flex;gap:6px;align-items:center">${name}
+          <input type="range" data-tp="${k}" min="${min}" max="${max}" step="${step}" value="${st.P[k]}" style="width:100px" ${gif ? 'disabled' : ''}>
+          <span data-tpv="${k}" style="min-width:58px;color:#202122">${f(st.P[k])}</span></label>`).join('')}
+        <a href="#" data-creset>reset</a></div>
+      <div style="font-size:12px;color:#54595d">Drag an edge of the picture to crop it${ii.mime === 'image/jpeg' ? ' (lossless when tone correction is off)' : gif ? ' (every frame)' : ''}. Esc closes.</div>
+      <div style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><span data-cstatus style="margin-right:auto;font-size:12px;color:#54595d"></span>
+        <button data-ccancel style="padding:6px 14px;border:1px solid #a2a9b1;border-radius:3px;background:#f8f9fa;cursor:pointer;font-weight:bold">Cancel</button>
+        <button data-csave style="padding:6px 14px;border:1px solid #36c;border-radius:3px;background:#36c;color:#fff;cursor:pointer;font-weight:bold">Save</button></div></div>`;
+    document.body.append(ov);
+    const $ = q => ov.querySelector(q), stage = $('[data-cstage]'), img = stage.querySelector('img'), status = t => { $('[data-cstatus]').textContent = t; };
+    const close = () => { if (st.busy) return; ov.remove(); document.removeEventListener('keydown', onKey, true); if (st.previewUrl) URL.revokeObjectURL(st.previewUrl); };
+    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    $('[data-ccancel]').onclick = close;
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+    const saveLabel = () => { $('[data-csave]').textContent = st.crop?.newFile ? 'Save as a new file' : (st.tone || st.crop) ? 'Save over the file' : 'Save'; $('[data-csave]').disabled = !(st.tone || st.crop); };
+    // Tone preview from the thumbnail (the latest settings win).
+    let thumb = null, seq = 0, timer = null;
+    const preview = (wait = 0) => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const my = ++seq, msg = $('[data-cmsg]');
+        if (!st.tone) { if (st.previewUrl) { URL.revokeObjectURL(st.previewUrl); st.previewUrl = null; } img.src = ii.thumburl || ii.url; msg.style.display = 'none'; return; }
+        msg.style.display = ''; msg.textContent = 'tone-correcting…';
+        try {
+          thumb ||= request('GET', ii.thumburl || ii.url, { binary: true });
+          const t = await toneCorrect((await thumb).slice(0), m => { if (my === seq) msg.textContent = m; }, { ...st.P });
+          if (my !== seq || !st.tone) return;
+          if (st.previewUrl) URL.revokeObjectURL(st.previewUrl);
+          st.previewUrl = URL.createObjectURL(new Blob([t.bytes], { type: t.type }));
+          img.src = st.previewUrl; msg.textContent = 'tone-corrected preview';
+        } catch (e) { thumb = null; msg.textContent = 'tone correction unavailable: ' + (e.message || e); }
+      }, wait);
+    };
+    $('[data-ctone]').onchange = e => { st.tone = e.target.checked; saveLabel(); preview(); };
+    ov.querySelectorAll('[data-tp]').forEach(inp => {
+      const f = TONE_SLIDER_DEFS.find(x => x[0] === inp.dataset.tp)[5];
+      inp.oninput = () => { st.P[inp.dataset.tp] = +inp.value; $(`[data-tpv="${inp.dataset.tp}"]`).textContent = f(+inp.value); if (st.tone) preview(150); };
+      inp.onchange = () => { lsSet(TONE_KEY, st.P); inp.blur(); };
+    });
+    $('[data-creset]').onclick = e => {
+      e.preventDefault(); st.P = { ...TONE_DEFAULTS }; lsSet(TONE_KEY, st.P);
+      ov.querySelectorAll('[data-tp]').forEach(inp => { inp.value = st.P[inp.dataset.tp]; $(`[data-tpv="${inp.dataset.tp}"]`).textContent = TONE_SLIDER_DEFS.find(x => x[0] === inp.dataset.tp)[5](st.P[inp.dataset.tp]); });
+      if (st.tone) preview();
+    };
+    // Crop handles, as on queue cards.
+    const ovl = $('[data-cov]');
+    const box = () => { const W = stage.clientWidth, H = stage.clientHeight, nw = img.naturalWidth, nh = img.naturalHeight; if (!nw || !W) return null; const k = Math.min(W / nw, H / nh); return { x: (W - nw * k) / 2, y: (H - nh * k) / 2, w: nw * k, h: nh * k }; };
+    const layout = () => {
+      const bx = box();
+      if (!bx) return;
+      const r = st.crop || { x0: 0, y0: 0, x1: 1, y1: 1 }, cut = !!st.crop;
+      const L = bx.x + r.x0 * bx.w, T = bx.y + r.y0 * bx.h, R = bx.x + r.x1 * bx.w, B = bx.y + r.y1 * bx.h;
+      const shade = (l, t, w, h) => `<div style="position:absolute;left:${l}px;top:${t}px;width:${Math.max(0, w)}px;height:${Math.max(0, h)}px;background:rgba(0,0,0,.55)"></div>`;
+      const bar = (e, l, t, w, h, cur) => `<div data-ch="${e}" style="position:absolute;left:${l}px;top:${t}px;width:${w}px;height:${h}px;cursor:${cur};pointer-events:auto;display:flex;align-items:center;justify-content:center"><div style="${e === 'l' || e === 'r' ? 'width:4px;height:40px;max-height:60%' : 'height:4px;width:40px;max-width:60%'};background:#fff;border:1px solid #000;border-radius:2px"></div></div>`;
+      ovl.innerHTML = (cut ? shade(bx.x, bx.y, bx.w, T - bx.y) + shade(bx.x, B, bx.w, bx.y + bx.h - B) + shade(bx.x, T, L - bx.x, B - T) + shade(R, T, bx.x + bx.w - R, B - T)
+          + `<div style="position:absolute;left:${L}px;top:${T}px;width:${R - L}px;height:${B - T}px;outline:1px dashed #fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)"></div>` : '')
+        + bar('l', L - 8, T, 16, B - T, 'ew-resize') + bar('r', R - 8, T, 16, B - T, 'ew-resize') + bar('t', L, T - 8, R - L, 16, 'ns-resize') + bar('b', L, B - 8, R - L, 16, 'ns-resize')
+        + (cut ? `<span style="position:absolute;right:6px;bottom:6px;font:bold 11px sans-serif;background:${st.crop.newFile ? '#6b4ba1' : '#14866d'};color:#fff;border-radius:2px;padding:1px 6px;pointer-events:auto">crop ${Math.round((r.x1 - r.x0) * ii.width)}×${Math.round((r.y1 - r.y0) * ii.height)} · ${st.crop.newFile ? 'new file' : 'over the file'} <span data-cnew style="cursor:pointer;margin-left:4px;text-decoration:underline">${st.crop.newFile ? 'overwrite instead' : 'new file instead'}</span> <span data-cundo title="Undo the crop" style="cursor:pointer;margin-left:4px">×</span></span>` : '');
+      ovl.querySelector('[data-cundo]')?.addEventListener('click', e => { e.stopPropagation(); st.crop = null; layout(); saveLabel(); });
+      ovl.querySelector('[data-cnew]')?.addEventListener('click', e => { e.stopPropagation(); st.crop.newFile = !st.crop.newFile; layout(); saveLabel(); });
+      ovl.querySelectorAll('[data-ch]').forEach(h => h.addEventListener('pointerdown', e => {
+        e.preventDefault(); e.stopPropagation();
+        const edge = h.dataset.ch, b0 = box(), sr = stage.getBoundingClientRect(), cur = { ...(st.crop || { x0: 0, y0: 0, x1: 1, y1: 1 }) };
+        const move = ev => {
+          const fx = Math.min(1, Math.max(0, (ev.clientX - sr.left - b0.x) / b0.w)), fy = Math.min(1, Math.max(0, (ev.clientY - sr.top - b0.y) / b0.h));
+          if (edge === 'l') cur.x0 = Math.min(fx, cur.x1 - 0.05); else if (edge === 'r') cur.x1 = Math.max(fx, cur.x0 + 0.05);
+          else if (edge === 't') cur.y0 = Math.min(fy, cur.y1 - 0.05); else cur.y1 = Math.max(fy, cur.y0 + 0.05);
+          st.crop = { ...cur }; layout();
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+          if (st.crop && st.crop.x0 < 0.003 && st.crop.y0 < 0.003 && st.crop.x1 > 0.997 && st.crop.y1 > 0.997) st.crop = null;
+          layout(); saveLabel();
+        };
+        window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
+      }));
+    };
+    img.addEventListener('load', layout);
+    new ResizeObserver(layout).observe(stage);
+    saveLabel();
+    if (st.tone) preview();
+    $('[data-csave]').onclick = async () => {
+      if (st.busy || !(st.tone || st.crop)) return;
+      st.busy = true;
+      ov.querySelectorAll('button,input').forEach(b => (b.disabled = true));
+      IFACE = 'Commons editor interface';
+      try {
+        const r = await retouchCommonsFile(file, ii.url, status, { tone: st.tone ? { ...st.P } : null, crop: st.crop, general: true });
+        status('');
+        $('[data-cstatus]').innerHTML = `Saved${r.html.replace(/<br>/g, ' ')}. Reloading…`;
+        const goTo = r.newFile ? commonsUrl(r.file) : location.href.split('#')[0];
+        setTimeout(() => { if (r.newFile) location.href = goTo; else location.reload(); }, 1500);
+      } catch (e) {
+        st.busy = false;
+        ov.querySelectorAll('button,input').forEach(b => (b.disabled = false));
+        $('[data-cstatus]').innerHTML = `<span style="color:#d33">Not saved: ${esc(e.message || e)}</span>`;
+      }
+    };
+  }
   async function commonsPage() {
     await domReady();
     if (pageCfg('wgNamespaceNumber') !== 6) return;
     const file = pageCfg('wgTitle');
+    document.addEventListener('keydown', e => {
+      if (e.key !== 't' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (/^(input|textarea|select)$/i.test(e.target.tagName) || e.target.isContentEditable || document.getElementById('inat-ced')) return;
+      e.preventDefault();
+      commonsEditor(file).catch(err => alert('Image editor: ' + (err.message || err)));
+    });
     const cats = [...document.querySelectorAll('#mw-normal-catlinks li > a[href*="Category:"]')]
       .map(a => a.textContent.trim());
     log('file:', file, 'visible categories:', cats);
@@ -7784,7 +7923,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         const files = [...(c.comment || '').matchAll(/\[\[:File:([^\]]+)\]\]/g)].map(m => m[1]);
         const om = /iNaturalist observations? ([\d, ]+)/.exec(c.comment || '');
         const obsIds = om ? om[1].split(/[, ]+/).filter(Boolean) : [];
-        const iface = (/\((cat queue|Wiki dialog|iNat dialog|Commons button) interface\b/.exec(c.comment || '') || [])[1] || '';
+        const iface = (/\((cat queue|Wiki dialog|iNat dialog|Commons button|Commons editor) interface\b/.exec(c.comment || '') || [])[1] || '';
         return { article: c.title, revid: c.revid, timestamp: c.timestamp, files, obsIds, obsId: obsIds[0] || '', iface,
           talkRevid: talkFor.get(c.revid) || null, wdItems: [...new Set(obsIds.map(o => wdByObs.get(o)).filter(Boolean))] };
       });

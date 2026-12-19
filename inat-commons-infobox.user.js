@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.32
+// @version      15.33
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -6995,6 +6995,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
     async function checkChunk(chunk, run) {
       let fresh = [];
       const saved = await qdb.getMany(chunk.map(x => x.title)).catch(e => { log('saved results unavailable', e); return new Map(); });
+      if (run !== loadRun) return;   // a newer load has started (another source or group)
       const foLater = [];   // saved results without research-grade photos, from before featured photos were noted
       for (const it of chunk) {
         const c = cache[it.title] || saved.get(it.title);
@@ -7013,7 +7014,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         const part = foLater.slice(k, k + 30);
         lstate.step = 'checking featured photos of earlier results';
         const r = await inatGet(`https://api.inaturalist.org/v1/taxa/${[...new Set(part.map(x => x.c.inat))].join(',')}`, 'low').catch(e => { log('featured photos', e); return null; });
-        if (!r) break;
+        if (!r || run !== loadRun) break;
         const byId = new Map((r.results || []).map(t => [String(t.id), t]));
         for (const { it, c } of part) {
           const t = byId.get(String(c.inat));
@@ -7853,7 +7854,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       el.innerHTML = `<input data-txq type="search" placeholder="Search iNaturalist taxa (e.g. Lycaenidae, frogs)" style="padding:4px 8px;border:1px solid #a2a9b1;border-radius:3px;width:320px;max-width:100%">
         <div data-txres style="font-size:12px"></div><div data-txcur style="margin-top:4px"></div>`;
       const q = el.querySelector('[data-txq]'), res = el.querySelector('[data-txres]'), cur = el.querySelector('[data-txcur]');
-      const choose = t => { res.innerHTML = ''; q.value = ''; onPick(t); taxonNav(cur, t, choose, false); };
+      const choose = t => { res.innerHTML = ''; q.value = ''; onPick(t); if (cur.isConnected) taxonNav(cur, t, choose, false); };
       if (opts.taxonSrc) taxonNav(cur, opts.taxonSrc, choose, false);
       let timer = null, seq = 0;
       q.oninput = () => {
@@ -7889,7 +7890,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
           ${sentList() ? `<label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px"><input type="radio" name="qsrc" value="sent" ${opts.source === 'sent' ? 'checked' : ''} style="margin-top:3px">
             <span><b>Sent from Wikipedia mode</b><br><span style="color:#72777d;font-size:12px">${fmt(sentList().items.length)} articles from <a href="${esc(sentList().search)}" target="_blank">an iNaturalist search</a>, sent ${esc(new Date(sentList().at).toLocaleString())}. Sending another search replaces them.</span></span></label>` : ''}
           <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px"><input type="radio" name="qsrc" value="taxon" ${opts.source === 'taxon' ? 'checked' : ''} style="margin-top:3px">
-            <span><b>A taxonomic group</b> (iNaturalist’s taxonomy): its species with compatible research-grade photos whose article has no infobox image</span></label>
+            <span><b>A taxonomic group</b> (iNaturalist’s taxonomy): its species with compatible research-grade photos whose article has no infobox image. Choosing a group loads it.</span></label>
           <div data-txpick style="margin:4px 0 0 22px"></div>
           <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px"><input type="radio" name="qsrc" value="cats" ${opts.source === 'cats' ? 'checked' : ''} style="margin-top:3px">
             <span><b>Image requests</b> (talk pages flagged needs-image/needs-photo), chosen below</span></label></div>
@@ -7899,7 +7900,8 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         <div data-sum style="color:#54595d;font-size:12px;margin-bottom:6px"></div>
         <div data-tr style="font-size:13px"></div>
         <div style="color:#72777d;font-size:12px;margin-top:8px">The list is kept for a day · <a href="#" data-rebuild>Refresh it now</a></div></div></div>`;
-      taxonPicker(main.querySelector('[data-txpick]'), t => { opts.taxonSrc = t; opts.source = 'taxon'; saveOpts(); const r = main.querySelector('[name=qsrc][value=taxon]'); if (r) { r.checked = true; r.onchange?.(); } });
+      // Choosing a group (from the search, an ancestor or a child) loads it straight away.
+      taxonPicker(main.querySelector('[data-txpick]'), t => { opts.taxonSrc = t; opts.source = 'taxon'; opts.tree2 = true; saveOpts(); view = 'queue'; load(); });
       main.querySelectorAll('[name=qsrc]').forEach(r => { r.onchange = () => {
         opts.source = r.value; saveOpts();
         const cs = main.querySelector('[data-catsrc]');

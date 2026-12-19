@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.34
+// @version      15.35
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -7292,6 +7292,27 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
             else await sleep(300);
           }
           if (listErr) throw listErr;
+        } else if (opts.source === 'taxon' && opts.taxonSrc?.src === 'wiki') {
+          // A group in Wikipedia's taxonomy: every article whose automatic taxobox passes through its taxonomy
+          // template (Template:Taxonomy/<name>), 500 a request. Each is then checked as usual.
+          const g = opts.taxonSrc;
+          let cont = {}, n = 0;
+          while (cont && run === loadRun) {
+            lstate.listing = `listing articles under ${g.name} in Wikipedia’s taxonomy (${fmt(n)} so far)`; renderSideSoon();
+            const r = await en.get({ action: 'query', list: 'embeddedin', eititle: 'Template:Taxonomy/' + g.name, einamespace: 0, eilimit: 'max', ...cont });
+            for (const pg of r.query?.embeddedin || []) {
+              if (seenT.has(pg.title)) continue;
+              seenT.add(pg.title); n++;
+              const genus = /^[A-Z][a-z-]+ [a-z-]+/.test(pg.title) ? pg.title.split(' ')[0] : g.name;
+              buf.push({ title: pg.title, group: genus });
+              lstate.seen++;
+            }
+            cont = r.continue || null;
+            await flush(false);
+          }
+          lstate.listing = null;
+          if (run !== loadRun) return;
+          await flush(true);
         } else if (opts.source === 'taxon') {
           // A taxonomic group on iNaturalist: its species with compatible research-grade photos (500 a request,
           // with their English Wikipedia article where iNaturalist knows it, else the species name), in taxonomic
@@ -7777,7 +7798,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
           ${ls.failed ? `<div style="color:#d33;font-size:12px">${fmt(ls.failed)} couldn’t be checked (${esc(ls.lastError)}); they’ll be retried next time.</div>` : ''}
           ${ls.error ? `<div style="color:#d33;font-size:12px">Loading stopped: ${esc(ls.error)} · <a href="#" data-reload>Retry</a></div>` : ''}
         </div>
-        <div><b>Source</b> · <a href="#" data-tree>change</a><div style="color:#54595d;font-size:12px">${opts.source === 'taxon' ? (ls.listing ? esc(ls.listing[0].toUpperCase() + ls.listing.slice(1)) + '…' : `Species of ${esc(opts.taxonSrc?.name || '?')} with compatible photos`) + '<div data-txnav style="margin-top:4px"></div>' : opts.source === 'sent' ? (() => { const sl = sentList(); return sl ? `${fmt(sl.items.length)} articles sent from <a href="${esc(sl.search)}" target="_blank">an iNaturalist search</a> on ${new Date(sl.at).toLocaleString()}` : 'Articles sent from Wikipedia mode'; })() : opts.source === 'body' ? (ls.listing ? esc(ls.listing[0].toUpperCase() + ls.listing.slice(1)) + '…' : allData ? `${fmt(allData.imgTitles?.length || 0)} taxon-infobox articles with a picture, checked for an empty infobox` : 'Articles with a picture in the body but not in the infobox') : opts.source === 'all' ? (ls.listing ? esc(ls.listing[0].toUpperCase() + ls.listing.slice(1)) + '…' : allData ? `All ${fmt(allData.titles.length)} taxon-infobox articles without an image (of ${fmt(allData.total)}; list from ${new Date(allData.t).toLocaleDateString()})` : 'All taxon-infobox articles without an image') : treeData ? `${fmt(Object.keys(treeData.info).filter(c => !excl.has(c)).length)} of ${fmt(Object.keys(treeData.info).length)} biota categories${opts.others ? ` + ${fmt(treeData.others.length)} other request categories` : ''}` : esc(treeMsg || 'Listing request categories…')}${ls.noBox && opts.source !== 'all' ? ` · ${fmt(ls.noBox)} pages without a taxon infobox skipped` : ''}</div></div>
+        <div><b>Source</b> · <a href="#" data-tree>change</a><div style="color:#54595d;font-size:12px">${opts.source === 'taxon' ? (ls.listing ? esc(ls.listing[0].toUpperCase() + ls.listing.slice(1)) + '…' : (opts.taxonSrc?.src === 'wiki' ? `Articles under ${esc(opts.taxonSrc.name)} (Wikipedia’s taxonomy)` : `Species of ${esc(opts.taxonSrc?.name || '?')} with compatible photos`)) + '<div data-txnav style="margin-top:4px"></div>' : opts.source === 'sent' ? (() => { const sl = sentList(); return sl ? `${fmt(sl.items.length)} articles sent from <a href="${esc(sl.search)}" target="_blank">an iNaturalist search</a> on ${new Date(sl.at).toLocaleString()}` : 'Articles sent from Wikipedia mode'; })() : opts.source === 'body' ? (ls.listing ? esc(ls.listing[0].toUpperCase() + ls.listing.slice(1)) + '…' : allData ? `${fmt(allData.imgTitles?.length || 0)} taxon-infobox articles with a picture, checked for an empty infobox` : 'Articles with a picture in the body but not in the infobox') : opts.source === 'all' ? (ls.listing ? esc(ls.listing[0].toUpperCase() + ls.listing.slice(1)) + '…' : allData ? `All ${fmt(allData.titles.length)} taxon-infobox articles without an image (of ${fmt(allData.total)}; list from ${new Date(allData.t).toLocaleDateString()})` : 'All taxon-infobox articles without an image') : treeData ? `${fmt(Object.keys(treeData.info).filter(c => !excl.has(c)).length)} of ${fmt(Object.keys(treeData.info).length)} biota categories${opts.others ? ` + ${fmt(treeData.others.length)} other request categories` : ''}` : esc(treeMsg || 'Listing request categories…')}${ls.noBox && opts.source !== 'all' ? ` · ${fmt(ls.noBox)} pages without a taxon infobox skipped` : ''}</div></div>
         <div style="color:#54595d">${fmt(Object.values(done).filter(v => v === 'approved').length)} approved · ${fmt(rejected.size)} rejected${pending ? ` · <b style="color:#36c">${pending} saving</b>` : ''}</div>
         ${groups.length > 1 ? `<div style="max-height:220px;overflow-y:auto"><b>Show</b>${groups.map(g => `<label style="display:flex;gap:6px;align-items:center;margin-top:3px"><input type="checkbox" data-g="${esc(g)}" ${opts.groups[g] !== false ? 'checked' : ''}> ${esc(g)} <span style="color:#72777d">(${fmt(items.filter(x => x.group === g).length)})</span></label>`).join('')}</div>` : ''}
         <label style="display:block">Min. compatible research-grade observations: <b data-minv>${opts.minN}</b>
@@ -7850,26 +7871,84 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       }).then(info => { taxonInfoDone.set(String(id), info); return info; }).catch(e => { taxonInfo.delete(String(id)); throw e; }));
       return taxonInfo.get(String(id));
     };
+    // Wikipedia's taxonomy: Template:Taxonomy/<name> pages (rank, parent, link). Ancestors come from the template
+    // page itself, which lists them (one request); children from a search for templates naming it as parent.
+    const wikiTax = new Map();   // name → { rank, parent } | null
+    const taxNorm = x => String(x || '').replace(/_/g, ' ').split('/')[0].trim().toLowerCase();
+    async function readWikiTax(names) {
+      const need = [...new Set(names)].filter(n => n && !wikiTax.has(n));
+      for (let k = 0; k < need.length; k += 50) {
+        const part = need.slice(k, k + 50);
+        const r = await en.get({ action: 'query', prop: 'revisions', rvprop: 'content', rvslots: 'main', titles: part.map(n => 'Template:Taxonomy/' + n).join('|') });
+        const back = new Map((r.query?.normalized || []).map(x => [x.to, x.from]));
+        for (const pg of r.query?.pages || []) {
+          const n = (back.get(pg.title) || pg.title).replace(/^Template:Taxonomy\//, '');
+          const text = pg.revisions?.[0]?.slots?.main?.content;
+          const g = k2 => ((text || '').match(new RegExp('\\|\\s*' + k2 + '\\s*=\\s*([^|}\\n]*)')) || [])[1]?.trim() || '';
+          wikiTax.set(n, text == null ? null : { rank: g('rank'), parent: g('parent') });
+        }
+        for (const n of part) if (!wikiTax.has(n)) wikiTax.set(n, null);
+      }
+    }
+    async function wikiTaxonInfo(name) {
+      await readWikiTax([name]);
+      const me = wikiTax.get(name);
+      if (!me) throw new Error(`Wikipedia has no taxonomy template for ${name}`);
+      const node = (n, rank) => ({ id: 'w:' + n, name: n, rank: rank || wikiTax.get(n)?.rank || '', common: '', src: 'wiki' });
+      // Ancestors: the template page links to them all; they're read together (50 a request) and the chain is then
+      // followed through parent= (any missing link is read on its own).
+      try {
+        const r = await en.get({ action: 'parse', page: 'Template:Taxonomy/' + name, prop: 'links', disablelimitreport: 1 });
+        const linked = (r.parse?.links || []).map(l => l.title || l['*']).filter(t => /^Template:Taxonomy\//.test(t || '')).map(t => t.replace(/^Template:Taxonomy\//, '')).filter(n => !n.includes('/'));
+        await readWikiTax(linked.slice(0, 200));
+      } catch (e) { log('taxonomy ancestors', e); }
+      const anc = [];
+      for (let p = me.parent, guard = 0, seen = new Set([name]); p && guard < 80 && !seen.has(p); guard++) {
+        seen.add(p);
+        if (!wikiTax.has(p)) await readWikiTax([p]);
+        const x = wikiTax.get(p);
+        if (!x) break;
+        anc.unshift(node(p, x.rank)); p = x.parent;
+      }
+      const r = await en.get({ action: 'query', list: 'search', srnamespace: 10, srlimit: 500, srprop: '', srsearch: `insource:"parent=${name}" prefix:Template:Taxonomy/` }).catch(e => { log('taxonomy children', e); return null; });
+      const kidNames = (r?.query?.search || []).map(x => x.title.replace(/^Template:Taxonomy\//, '')).filter(k => !k.includes('/'));
+      await readWikiTax(kidNames);
+      const kids = kidNames.filter(k => taxNorm(wikiTax.get(k)?.parent) === taxNorm(name)).sort().map(k => ({ ...node(k), obs: 0 }));
+      return { ...node(name, me.rank), ancestors: anc, children: kids };
+    }
     const txLabel = t => `${['genus', 'species', 'subgenus', 'subspecies', 'variety'].includes(t.rank) ? `<i>${esc(t.name)}</i>` : esc(t.name)}`;
     // el: where to draw; onPick(taxon): a taxon was chosen (from the search, an ancestor or a child).
     async function taxonNav(el, t, onPick, compact = true) {
       let info = taxonInfoDone.get(String(t.id));
       if (!info) el.innerHTML = '<span style="color:#72777d;font-size:12px">Reading the taxonomy…</span>';
-      try { info ||= await getTaxonInfo(t.id); } catch (e) { el.innerHTML = `<span style="color:#d33;font-size:12px">${esc(e.message || e)}</span>`; return; }
-      const link = x => `<a href="#" data-txgo="${x.id}" title="${esc(x.rank)}${x.common ? ' · ' + esc(x.common) : ''}">${txLabel(x)}</a>`;
+      try {
+        if (!info && t.src === 'wiki') {   // one reading per group, shared by every caller
+          if (!taxonInfo.has(String(t.id))) taxonInfo.set(String(t.id), wikiTaxonInfo(t.name).then(i => { taxonInfoDone.set(String(t.id), i); return i; }).catch(e => { taxonInfo.delete(String(t.id)); throw e; }));
+          info = await taxonInfo.get(String(t.id));
+        }
+        info ||= await getTaxonInfo(t.id);
+      } catch (e) { el.innerHTML = `<span style="color:#d33;font-size:12px">${esc(e.message || e)}</span>`; return; }
+      const link = x => `<a href="#" data-txgo="${esc(x.id)}" title="${esc(x.rank)}${x.common ? ' · ' + esc(x.common) : ''}">${txLabel(x)}</a>`;
       const kids = info.children, shown = compact ? kids.slice(0, 40) : kids;
       el.innerHTML = `<div style="font-size:12px;color:#54595d;line-height:1.6">${info.ancestors.map(link).join(' › ')}${info.ancestors.length ? ' › ' : ''}<b style="color:#202122">${txLabel(info)}</b> <span style="color:#72777d">${esc(info.rank)}${info.common ? ' · ' + esc(info.common) : ''}</span>
-        ${info.ancestors.length ? ` · <a href="#" data-txgo="${info.ancestors[info.ancestors.length - 1].id}">↑ parent</a>` : ''}</div>
+        ${info.ancestors.length ? ` · <a href="#" data-txgo="${esc(info.ancestors[info.ancestors.length - 1].id)}">↑ parent</a>` : ''} · <span style="color:#72777d">${t.src === 'wiki' ? `Wikipedia’s taxonomy (<a href="${esc(enUrl('Template:Taxonomy/' + info.name))}" target="_blank">template</a>)` : 'iNaturalist’s taxonomy'}</span></div>
         ${kids.length ? `<div style="font-size:12px;color:#54595d;margin-top:3px;max-height:${compact ? '150px' : '240px'};overflow-y:auto">${kids.length} ${kids.length === 1 ? 'child' : 'children'}: ${shown.map(c => `${link(c)}${c.obs ? `<span style="color:#a2a9b1"> ${fmt(c.obs)}</span>` : ''}`).join(' · ')}${shown.length < kids.length ? ` · <a href="#" data-txall>all ${kids.length}</a>` : ''}</div>` : '<div style="font-size:12px;color:#72777d">No child taxa.</div>'}`;
       const pool = new Map([...info.ancestors, ...kids].map(x => [String(x.id), x]));
-      el.querySelectorAll('[data-txgo]').forEach(a => { a.onclick = e => { e.preventDefault(); const x = pool.get(a.dataset.txgo); onPick({ id: x.id, name: x.name, rank: x.rank, common: x.common }); }; });
+      el.querySelectorAll('[data-txgo]').forEach(a => { a.onclick = e => { e.preventDefault(); const x = pool.get(a.dataset.txgo); onPick({ id: x.id, name: x.name, rank: x.rank, common: x.common, ...(x.src ? { src: x.src } : {}) }); }; });
       el.querySelector('[data-txall]')?.addEventListener('click', e => { e.preventDefault(); taxonNav(el, t, onPick, false); });
     }
     function taxonPicker(el, onPick) {
       if (!el) return;
-      el.innerHTML = `<input data-txq type="search" placeholder="Search iNaturalist taxa (e.g. Lycaenidae, frogs)" style="padding:4px 8px;border:1px solid #a2a9b1;border-radius:3px;width:320px;max-width:100%">
+      const sys = () => opts.taxSys === 'wiki' ? 'wiki' : 'inat';
+      el.innerHTML = `<div style="font-size:12px;color:#54595d;margin-bottom:3px">Taxonomy:
+          <label><input type="radio" name="txsys" value="inat" ${sys() === 'inat' ? 'checked' : ''}> iNaturalist’s (its species with compatible photos)</label>
+          <label style="margin-left:8px"><input type="radio" name="txsys" value="wiki" ${sys() === 'wiki' ? 'checked' : ''}> Wikipedia’s (every article whose automatic taxobox is under the group)</label></div>
+        <input data-txq type="search" style="padding:4px 8px;border:1px solid #a2a9b1;border-radius:3px;width:320px;max-width:100%">
         <div data-txres style="font-size:12px"></div><div data-txcur style="margin-top:4px"></div>`;
       const q = el.querySelector('[data-txq]'), res = el.querySelector('[data-txres]'), cur = el.querySelector('[data-txcur]');
+      const ph = () => { q.placeholder = sys() === 'wiki' ? 'Scientific name, as in Wikipedia’s taxonomy (e.g. Caridea)' : 'Search iNaturalist taxa (e.g. Lycaenidae, frogs)'; };
+      ph();
+      el.querySelectorAll('[name=txsys]').forEach(r => { r.onchange = () => { opts.taxSys = r.value; saveOpts(); ph(); res.innerHTML = ''; if (q.value.trim().length >= 2) q.oninput(); }; });
       const choose = t => { res.innerHTML = ''; q.value = ''; onPick(t); if (cur.isConnected) taxonNav(cur, t, choose, false); };
       if (opts.taxonSrc) taxonNav(cur, opts.taxonSrc, choose, false);
       let timer = null, seq = 0;
@@ -7879,10 +7958,21 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         if (v.length < 2) { res.innerHTML = ''; return; }
         timer = setTimeout(async () => {
           const my = ++seq;
-          const r = await inatGet(`https://api.inaturalist.org/v1/taxa/autocomplete?q=${encodeURIComponent(v)}&per_page=10&is_active=true`, 'high').catch(() => null);
-          if (my !== seq || !r) return;
-          const list = (r.results || []).map(x => ({ id: x.id, name: x.name, rank: x.rank, common: x.preferred_common_name || '' }));
-          res.innerHTML = list.map(x => `<div><a href="#" data-txc="${x.id}">${txLabel(x)}</a> <span style="color:#72777d">${esc(x.rank)}${x.common ? ' · ' + esc(x.common) : ''}</span></div>`).join('') || '<span style="color:#72777d">No match.</span>';
+          let list;
+          if (sys() === 'wiki') {
+            // Taxonomy templates whose name starts with what was typed.
+            const r = await en.get({ action: 'query', list: 'allpages', apnamespace: 10, aplimit: 12, apprefix: 'Taxonomy/' + v[0].toUpperCase() + v.slice(1) }).catch(() => null);
+            if (my !== seq || !r) return;
+            const names = (r.query?.allpages || []).map(x => x.title.replace(/^Template:Taxonomy\//, '')).filter(n => !n.includes('/'));
+            await readWikiTax(names).catch(() => {});
+            if (my !== seq) return;
+            list = names.filter(n => wikiTax.get(n)).map(n => ({ id: 'w:' + n, name: n, rank: wikiTax.get(n).rank, common: '', src: 'wiki' }));
+          } else {
+            const r = await inatGet(`https://api.inaturalist.org/v1/taxa/autocomplete?q=${encodeURIComponent(v)}&per_page=10&is_active=true`, 'high').catch(() => null);
+            if (my !== seq || !r) return;
+            list = (r.results || []).map(x => ({ id: x.id, name: x.name, rank: x.rank, common: x.preferred_common_name || '' }));
+          }
+          res.innerHTML = list.map(x => `<div><a href="#" data-txc="${esc(x.id)}">${txLabel(x)}</a> <span style="color:#72777d">${esc(x.rank)}${x.common ? ' · ' + esc(x.common) : ''}</span></div>`).join('') || '<span style="color:#72777d">No match.</span>';
           res.querySelectorAll('[data-txc]').forEach(a => { a.onclick = e => { e.preventDefault(); choose(list.find(x => String(x.id) === a.dataset.txc)); }; });
         }, 300);
       };
@@ -7906,7 +7996,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
           ${sentList() ? `<label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px"><input type="radio" name="qsrc" value="sent" ${opts.source === 'sent' ? 'checked' : ''} style="margin-top:3px">
             <span><b>Sent from Wikipedia mode</b><br><span style="color:#72777d;font-size:12px">${fmt(sentList().items.length)} articles from <a href="${esc(sentList().search)}" target="_blank">an iNaturalist search</a>, sent ${esc(new Date(sentList().at).toLocaleString())}. Sending another search replaces them.</span></span></label>` : ''}
           <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px"><input type="radio" name="qsrc" value="taxon" ${opts.source === 'taxon' ? 'checked' : ''} style="margin-top:3px">
-            <span><b>A taxonomic group</b> (iNaturalist’s taxonomy): its species with compatible research-grade photos whose article has no infobox image. Choosing a group loads it.</span></label>
+            <span><b>A taxonomic group</b>, from iNaturalist’s or Wikipedia’s taxonomy: its articles without an infobox image. Choosing a group loads it.</span></label>
           <div data-txpick style="margin:4px 0 0 22px"></div>
           <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px"><input type="radio" name="qsrc" value="cats" ${opts.source === 'cats' ? 'checked' : ''} style="margin-top:3px">
             <span><b>Image requests</b> (talk pages flagged needs-image/needs-photo), chosen below</span></label></div>

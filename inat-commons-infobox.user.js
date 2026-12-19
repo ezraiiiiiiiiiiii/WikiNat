@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iNat → Commons → enwiki infobox
 // @namespace    inat.commons-infobox
-// @version      15.33
+// @version      15.34
 // @description  On iNaturalist observations: preview the enwiki infobox image for the taxon, and with one click upload any observation photo to Commons (inat2wiki format) and set it as the infobox image. On Commons file pages: button to set the file as the infobox image of the article named after its category.
 // @match        https://www.inaturalist.org/*
 // @match        https://inaturalist.org/*
@@ -6958,7 +6958,15 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 
     // ----- loading: articles of the chosen categories, checked 50 at a time -----
     const dirty = new Set();
+    // Why articles of the current load didn't become cards (shown in the sidebar once loading is done).
+    const why = (key, c) => {
+      if (!lstate || c?.n > 0 || c?.pend || c?.taxon?.featuredOk?.length) return;
+      lstate.whyT ||= new Set(); if (lstate.whyT.has(key)) return; lstate.whyT.add(key);
+      const d = String(c?.d || 'no compatible research-grade photos').replace(/ \(“.*$/, '').replace(/; featured photo to check$/, '');
+      (lstate.why ||= {})[d] = (lstate.why[d] || 0) + 1;
+    };
     const setCache = (key, v) => {
+      why(key, v);
       cache[key] = { ...v, t: Date.now(), r: QRULES };
       dirty.add(key);
       if (dirty.size >= 50) flushCache();
@@ -7003,6 +7011,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         if (cacheFresh(c)) {
           lstate.checked++;
           lstate.saved = (lstate.saved || 0) + 1;
+          why(it.title, c);
           if (c.n > 0) addItem({ ...it, title: c.title || it.title, inat: c.inat, qid: c.qid, n: c.n, taxon: c.taxon, via: c.via, commonsCat: c.commonsCat });
           else if (c.taxon?.featuredOk?.length) addItem(commonsItem(it, c));
           else if (c.cm > 0 && c.inat && c.taxon && c.taxon.featuredOk === undefined) foLater.push({ it, c });
@@ -7756,6 +7765,13 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
           <div style="color:#54595d;font-size:12px">In queue</div>
           <div style="font-size:24px;font-weight:bold">${fmt(vis.length)}</div>
           <div style="color:#54595d;font-size:12px">${ls.found ? `<div style="color:#54595d;font-size:12px">Photos saved for ${fmt(Math.min(ls.preloaded || 0, ls.found))} of ${fmt(ls.found)} cards${(ls.preloaded || 0) < ls.found && !loadPaused ? '…' : ''}</div>` : ''}${ls.deferredN ? `<div style="color:#54595d;font-size:12px">${fmt(ls.deferredN)} waiting for a name match (second pass, after the rest)</div>` : ''}${ls.done ? 'All loaded' : loadPaused ? 'Paused by you' : ls.paused ? 'Paused (25 ready ahead)' : 'Loading'}: ${fmt(ls.checked)} of ${fmt(ls.seen)} articles checked${ls.done || ls.paused || loadPaused ? '' : '…'} · ${fmt(ls.found)} with photos</div>
+          ${ls.why || ls.found ? (() => {
+            const w = Object.entries(ls.why || {}).sort((a, b) => b[1] - a[1]);
+            const gone = items.filter(x => done[x.title] || rejected.has(x.title) || skipped.has(x.title)).length;
+            const low = items.filter(x => !(x.kind === 'body' || x.commonsOnly || x.fo || x.n >= opts.minN)).length;
+            const hid = items.filter(x => opts.groups[x.group] === false).length;
+            return `<details style="font-size:12px;color:#54595d;margin-top:2px"><summary style="cursor:pointer">Why not more cards</summary>${w.map(([d, n]) => `<div>${fmt(n)} · ${esc(d)}</div>`).join('')}${gone ? `<div>${fmt(gone)} · already approved, rejected or skipped</div>` : ''}${low ? `<div>${fmt(low)} · fewer observations than the minimum set below</div>` : ''}${hid ? `<div>${fmt(hid)} · in groups you've hidden</div>` : ''}</details>`;
+          })() : ''}
           ${ls.done ? '' : `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${btn('data-pause', loadPaused ? '▶ Resume loading' : '⏸ Pause loading', 'padding:3px 10px;font-size:12px')}${btn('data-night', overnight ? '☀ Stop overnight' : '🌙 Overnight', 'padding:3px 10px;font-size:12px' + (overnight ? ';background:#36c;border-color:#36c;color:#fff' : ''))}</div>`}
           ${overnight ? `<div style="color:#54595d;font-size:12px;margin-top:4px">Overnight: checking past 25 ready · iNaturalist requests in the past 24 h: <b>${fmt(inatRequests24h())}</b> of ${fmt(OVERNIGHT_BUDGET)}${overBudget() ? ' · <b style="color:#ac6600">budget reached; continues as it frees up</b>' : ''}${navigator.wakeLock ? (wakeLock ? ' · screen kept awake' : ' · keep this tab in front to keep the screen awake') : ' · this browser can’t keep the screen awake: set the computer not to sleep'}</div>` : ''}
           ${ls.failed ? `<div style="color:#d33;font-size:12px">${fmt(ls.failed)} couldn’t be checked (${esc(ls.lastError)}); they’ll be retried next time.</div>` : ''}
